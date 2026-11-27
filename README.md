@@ -46,6 +46,6 @@ uvicorn app:app --reload    # http://127.0.0.1:8000
 ## Deploy to Vercel
 1. Push this folder to GitHub (`.env` is git-ignored) and import it in Vercel. Set the Root Directory to `pfizer-assist` if
    the repo root is one level up. The framework preset is FastAPI/Other.
-2. Under Settings > Environment Variables, add `OPENAI_API_KEY` (optionally `MAX_TRIPS`, `AS_OF`).
+2. Under Settings > Environment Variables, add `OPENROUTER_API_KEY` (optionally `MAX_TRIPS`, `AS_OF`).
 3. Deploy, then open `/api/health` (it should show `model_key_set: true`) and try the sample chips on `/`.
 Or from the CLI: `npm i -g vercel && vercel --prod` inside `pfizer-assist/`.
