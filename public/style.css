@@ -1,0 +1,30 @@
+:root { --ink:#1b2033; --muted:#5a6078; --line:#e4e1ee; --bg:#f6f7fb; --card:#fff; --brand:#0b3d91; }
+body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--ink); margin: 0; }
+main { max-width: 1000px; margin: 0 auto; padding: 28px 16px 60px; }
+h1 { font-size: 24px; margin: 0 0 4px; }
+h2 { font-size: 14px; margin: 18px 0 6px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.hint { color: var(--muted); font-size: 14px; }
+form { display: flex; gap: 8px; margin-top: 16px; }
+textarea { flex: 1; padding: 10px 12px; border: 1px solid #cfd3e2; border-radius: 8px; font: inherit; font-size: 15px; resize: vertical; }
+#go { padding: 10px 18px; border: 0; border-radius: 8px; background: var(--brand); color: #fff; font-size: 15px; cursor: pointer; }
+#go:disabled { opacity: .5; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; align-items: center; }
+.chips .lbl { font-size: 12px; color: var(--muted); margin: 0 2px 0 8px; }
+.chip { border: 1px solid #cfd3e2; background: var(--card); border-radius: 999px; padding: 5px 11px; font-size: 13px; cursor: pointer; }
+.chip:hover { border-color: var(--brand); }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-top: 12px; }
+.verdict { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 15px; }
+.badge { font-weight: 700; padding: 4px 12px; border-radius: 6px; background: #e8eaf2; }
+.b-APPROVE, .b-LOW { background: #dff5e6; color: #11612f; }
+.b-REJECT, .b-HIGH { background: #fde2e1; color: #9b1c1c; }
+.b-ESCALATE, .b-MEDIUM { background: #fff1d6; color: #8a5300; }
+.b-STATUS { background: #e1ecff; color: #1a3f8f; }
+.codes span { display: inline-block; font-size: 12px; font-family: ui-monospace, monospace; background: #f0f1f6; border-radius: 4px; padding: 2px 6px; margin: 8px 4px 0 0; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { border-bottom: 1px solid var(--line); padding: 5px 7px; text-align: left; vertical-align: top; }
+th { background: #fafafe; position: sticky; top: 0; }
+.scroll { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.r-PASS { color: #11612f; font-weight: 600; } .r-FAIL { color: #9b1c1c; font-weight: 600; } .r-GAP { color: #8a5300; font-weight: 600; }
+details { margin-top: 12px; } summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+pre { background: #fafafe; border: 1px solid var(--line); border-radius: 6px; padding: 10px; white-space: pre-wrap; font-size: 12px; max-height: 400px; overflow: auto; }
+.howto { width: 100%; margin: 4px 0 2px; font-size: 13px; }
