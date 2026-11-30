@@ -43,6 +43,16 @@ def compute_findings(q: dict) -> dict:
 def policy_check_stock(state: dict) -> dict:
     q = state.get("stock_query") or {}
     intent = q.get("intent") or "stock_position"
+    if intent == "fact_lookup":  # a plain question: answer the facts, no risk band or value
+        cnf = D.resolve_cnf(q.get("cnf_code"), q.get("city"))
+        f = R.stock_facts(q.get("batch_no"), q.get("sku_code"), cnf)
+        if f.get("stock"):
+            f["rows"] = f["stock"]
+        ans = R.describe_stock_facts(f)
+        return {"stock_risk": "INFO" if f.get("found") else "NOT_FOUND", "stock_risk_value_inr": None,
+                "reason_codes": [], "findings": f, "explanation": ans, "escalate_to": None,
+                "next_action": "No action needed: information only." if f.get("found") else "Check the batch or SKU code and ask again.",
+                "trace": [f"5.5 policy_check_stock: fact_lookup {'found' if f.get('found') else 'not found'}"]}
     f = compute_findings(q)
     ev = R.evaluate_stock(intent, f)
     summary = {k: v for k, v in f.items() if k != "rows"}

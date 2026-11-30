@@ -5,7 +5,12 @@ from agent.state import StockQuery
 SYSTEM = """Classify the stock question into one intent and extract codes exactly as written (null if absent).
 Intents: shelf_life_lt_60pct (batches below 60% remaining shelf life), fefo_violation (shipments not picked FEFO),
 dispatch_batches (which batches to dispatch for an invoice/order), expiry_lt_60d (stock with < 60 days to expiry),
-allocation_excess (validate allocation / excess stock at a CFA), stock_position (stockout / low / high cover).
+allocation_excess (validate allocation / excess stock at a CFA), stock_position (stockout / low / high cover),
+fact_lookup (a direct factual question about one batch or SKU, not a risk check: e.g. "what is the expiry date of
+batch X", "when was batch X made", "which SKU is batch X", "what is the PTS / shelf life of PFL1002",
+"how much stock of PFL1002 is at CF-N01", "tell me about SKU PFL1201", "details of batch D2500228",
+"what is PFL1002"). Any general "tell me about / details of / what is" a batch or SKU is fact_lookup, and so is a bare code
+with no question (e.g. "SKU PFL1002", "PFL1002", "batch D2500228").
 CFA codes look like CF-N01; known cities: Gurugram, Lucknow, Kolkata, Bhiwandi, Chennai, Hyderabad."""
 
 

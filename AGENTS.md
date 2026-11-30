@@ -65,3 +65,8 @@ uvicorn app:app --reload
 ## Current task
 <Paste the slice you are working on, with what "done" means.>
 - Design end-to-end workflow implementation: DONE (27 tests pass; live-checked on 8 sample questions)
+- Claims-mailbox emails (EML-), multi-line claims, NEED_INFO / PARTIAL statuses, invoice-based stockist/batch fill,
+  missing/invalid invoice escalation, expiry WARN: DONE
+- Stock: dispatch uses invoiced batches first, short supply and cover gap valued at PTS, NOT_STOCKED, fact_lookup (INFO): DONE
+- UI: header bar, 3 sample cards (load, then Ask), panels, trace timeline, evidence cards: DONE
+- Status: 57 tests pass (`pytest -q`). ARCHITECTURE.md sections 5-6 list the rules and UI added after the first build.

@@ -15,7 +15,8 @@ Never invent a batch, date, quantity or amount."""
 
 def investigate_claim(state: dict) -> dict:
     llm = common.get_llm().bind_tools(CLAIM_TOOLS)
-    reply = llm.invoke([SystemMessage(SYSTEM.format(fields=state.get("claim_fields"))), *state["messages"]])
+    fields = state.get("claim_lines") if len(state.get("claim_lines") or []) > 1 else state.get("claim_fields")
+    reply = llm.invoke([SystemMessage(SYSTEM.format(fields=fields)), *state["messages"]])
     trips = state.get("claim_trips", 0) + 1
     calls = [c["name"] for c in (getattr(reply, "tool_calls", None) or [])]
     return {"messages": [reply], "claim_trips": trips, "trace": [f"4.2 investigate_claim trip {trips}: {calls or 'done'}"]}

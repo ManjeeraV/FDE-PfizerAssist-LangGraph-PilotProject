@@ -3,10 +3,13 @@
 Pfizer Assist is a read-only LangGraph workflow, served by FastAPI and deployed on Vercel. It answers two kinds of
 questions:
 
-- **Claims validation** (Finance): approve, reject or escalate an expiry/near-expiry claim, check a claim's status, and
-  validate a claim amount.
+- **Claims validation** (Finance): approve, reject or escalate an expiry/near-expiry claim, check a claim's status,
+  validate a claim amount, and validate stockist emails from the claims mailbox (`EML-…`), including emails that list
+  several batches (each line is checked on its own).
 - **Stock and expiry risk** (Supply Chain and Demand Planning): batches below 60% shelf life, stock under 60 days to
   expiry, FEFO breaches, dispatch batch plans, allocation excess, and stockout or low-cover flags.
+- **Information lookups**: plain questions about a batch or SKU ("what is the expiry date of batch X", "tell me about
+  SKU PFL1201") are answered with the facts only, marked INFO, with no risk band or value.
 
 The model used is **gpt-4o-mini**. The model only extracts fields, chooses which lookup to run next, and explains
 results. Plain Python in `agent/rules.py` makes every decision and computes every number. Those rules come from
@@ -21,7 +24,7 @@ Overview.
 flowchart TD
     START([START]) --> N1["1 input_message<br/><i>plain code</i>"]
     N1 --> N2["2 gate<br/>validate_and_classify_query<br/><i>plain code</i>"]
-    N2 -. "3 query_router: claim" .-> C41
+    N2 -. "3 query_router: claim (or EML- email)" .-> C41
     N2 -. "3 query_router: stock" .-> S51
     N2 -. "3 query_router: reject" .-> REJ["reject<br/><i>plain code</i>"]
 
@@ -31,7 +34,7 @@ flowchart TD
         C43 -- "results (loop back)" --> C42
         C42 -. "no tool_calls" .-> C45{"4.5 policy_check_claim<br/><i>rules.py decides, LLM explains</i>"}
         C42 -. "max trips" .-> C47["4.7 escalate_claim"]
-        C45 -. "APPROVE / REJECT / STATUS" .-> C46["4.6 respond_claim"]
+        C45 -. "APPROVE / REJECT / PARTIAL / STATUS / NEED_INFO" .-> C46["4.6 respond_claim"]
         C45 -. "ESCALATE" .-> C47
     end
 
@@ -41,7 +44,7 @@ flowchart TD
         S53 -- "results (loop back)" --> S52
         S52 -. "no tool_calls" .-> S55{"5.5 policy_check_stock<br/><i>rules.py decides, LLM explains</i>"}
         S52 -. "max trips" .-> S57["5.7 escalate_stock"]
-        S55 -. "LOW / MEDIUM / not found" .-> S56["5.6 respond_stock"]
+        S55 -. "LOW / MEDIUM / INFO / not found" .-> S56["5.6 respond_stock"]
         S55 -. "HIGH or FEFO breach" .-> S57
     end
 
@@ -72,17 +75,17 @@ node. The trip cap is `MAX_TRIPS` (default 4).
 ### Application root
 | File | Description |
 |---|---|
-| `app.py` | FastAPI entrypoint and the Vercel function. `GET /api/health` reports the model and whether a key is set. `POST /api/ask` runs one question through the graph. Serves `public/` when run locally. |
+| `app.py` | FastAPI entrypoint and the Vercel function. `GET /api/health` reports the model, whether a key is set, and the data date (`as_of`); the UI header reads it. `POST /api/ask` runs one question through the graph. Serves `public/` when run locally. |
 
 ### `agent/`: core
 | File | Description |
 |---|---|
 | `agent/__init__.py` | Package marker. |
-| `agent/state.py` | `GraphState`, the shared state passed between nodes (question, query type, messages, extracted fields, facts, evidence, trip counters, claim status, stock risk, reason codes, next action, escalation, trace). Also defines the Pydantic schemas `ClaimFields` and `StockQuery` that the model fills. |
+| `agent/state.py` | `GraphState`, the shared state passed between nodes (question, query type, messages, extracted fields, `claim_email` (the cited mailbox email), `claim_lines` (one entry per claim line), facts, evidence, trip counters, claim status, stock risk, reason codes, next action, escalation, trace). Also defines the Pydantic schemas the model fills: `ClaimFields` (with a `lines` list of `ClaimLine` for multi-line claims) and `StockQuery` (7 intents, including `fact_lookup`). |
 | `agent/llm.py` | The only module that knows the model provider. Returns gpt-4o-mini through OpenAI (`OPENAI_API_KEY`), or through OpenRouter (`OPENROUTER_API_KEY`) as a fallback. |
-| `agent/data.py` | Cached, read-only CSV loaders and lookup indexes for batches, SKUs, stockists, primary sales, claims and the C&F stock snapshot. Also resolves CFA codes and cities, and sets the reference date (`AS_OF`). |
+| `agent/data.py` | Cached, read-only CSV loaders and lookup indexes for batches, SKUs, stockists, primary sales, claims, claim emails (`emails_by_id`, `email_ids`) and the C&F stock snapshot. A blank claim value stays blank (not 0). Also resolves CFA codes and cities, and sets the reference date (`AS_OF`). |
 | `agent/policy.py` | Policy constants with their clause references: claim windows, 60% RSL rule, 60-day block, 2-month top-up and so on. Also holds the named owners for escalation and the policy text given to the explanation prompts. |
-| `agent/rules.py` | Deterministic business rules. **Claims:** window, batch/SKU/expiry match, invoice evidence, quantity cap including free packs and earlier claims, PTS valuation, duplicate check, credit-note turnaround, and `evaluate_claim`. **Stock:** FEFO at-risk projection, RSL below 60%, under 60 days to expiry, cover flags, FEFO violations, dispatch plan, allocation share and excess, and `evaluate_stock`. |
+| `agent/rules.py` | Deterministic business rules. **Claims:** window, batch and expiry check, invoice evidence, quantity cap including free packs and earlier claims, PTS valuation, duplicate check, credit-note turnaround, `evaluate_claim` (one claim) and `evaluate_claims` (several lines). Helpers fill gaps from the data: `stockist_from_invoice`, `batch_from_invoice`, `sku_label`. **Stock:** FEFO at-risk projection, RSL below 60%, under 60 days to expiry, cover flags (incl. `NOT_STOCKED`) and cover gap, FEFO violations, dispatch plan, allocation share and excess, `stock_facts` / `describe_stock_facts` for INFO answers, and `evaluate_stock`. See section 5 for the rules added after the first build. |
 | `agent/graph.py` | Builds and compiles the LangGraph `StateGraph`: nodes, conditional edges and tool loops. `run_question()` turns the final state into the API response. |
 
 ### `agent/nodes/`: one file per graph node
@@ -90,22 +93,22 @@ node. The trip cap is `MAX_TRIPS` (default 4).
 |---|---|---|---|
 | `common.py` | n/a | helpers | `MAX_TRIPS`, `run_tool_calls()` (runs tools and records evidence), and `explain()` (the model writes the explanation; falls back to plain text). |
 | `input_message.py` | 1 | plain | Normalises the question and initialises the state. |
-| `gate.py` | 2 | plain | `validate_and_classify_query`: checks length, blocks write, login, injection and patient-data requests, and scores keywords to classify the question as claim, stock or reject. |
+| `gate.py` | 2 | plain | An `EML-` reference that exists in `claim_emails.csv` always goes to the claim branch (an unknown `EML-` id is rejected). Otherwise `validate_and_classify_query` checks length, blocks write, login, injection and patient-data requests, and scores keywords to classify the question as claim, stock or reject (a tie goes to claim). Claim words include `claim` and `return` as substrings, plus exp/expire/expiring/expiry; stock words include a SKU code (`PFL####`) and the word "SKU". |
 | `query_router.py` | 3 | conditional | Routes to `extract_claim`, `extract_stock_risk` or `reject`. |
 | `reject.py` | n/a | plain | Polite refusal that lists what is in scope. |
-| `extract_claim.py` | 4.1 | model | Structured extraction of claim no., stockist, CFA, SKU, batch, qty, dates, invoice, value, type and intent. Also handles pasted stockist emails. |
-| `investigate_claim.py` | 4.2 | model + tools | gpt-4o-mini bound to the claim tools chooses the next lookup and counts trips. |
+| `extract_claim.py` | 4.1 | model | Structured extraction of claim no., stockist, CFA, SKU, product, batch, qty, dates, invoice, value, type, intent, and `lines` for multi-line claims. For an `EML-` email the model reads the email's sender, mailbox stockist, subject and body. Code guards after the model: `claim_no` is kept only if it looks like `CLM-yyyy-n…`; product shorthand ("Amlo 5") is moved out of `sku_code` into `product`; the mailbox stockist overrides the model; the email's received date fills a missing claim date; header fields are copied onto every line. The prompt says a purchase date ("we got in April 2024") is not an expiry date. |
+| `investigate_claim.py` | 4.2 | model + tools | gpt-4o-mini bound to the claim tools chooses the next lookup and counts trips. Multi-line claims pass every line to the model. |
 | `claim_tools_node.py` | 4.3 | ToolNode | Runs the claim tool calls; results loop back to 4.2. |
 | `clm_investigate_router.py` | 4.4 | conditional | Goes to tools if the model asked for some, to escalate if the trip cap is hit, otherwise to the policy check. |
-| `policy_check_claim.py` | 4.5 | rules + model | `rules.evaluate_claim` sets the claim status (APPROVE, REJECT, ESCALATE or STATUS) and the reason; the model explains it. |
-| `respond_claim.py` | 4.6 | plain | Formats the status, value at PTS, checks with clause references, and the next action. |
-| `escalate_claim.py` | 4.7 | plain | Hands the claim to a named owner (Neha Bansal, the Area Manager or the C&F verifier) with the reason. |
-| `extract_stock_risk.py` | 5.1 | model | Structured extraction of CFA or city, SKU, batch, invoice and stockist, and the intent (one of 6). |
+| `policy_check_claim.py` | 4.5 | rules + model | `rules.evaluate_claim` (or `evaluate_claims` for several lines) sets the status: APPROVE, REJECT, ESCALATE, STATUS, NEED_INFO or PARTIAL (some lines approved, some rejected). The model explains it; NEED_INFO is written in plain code, with no model call. |
+| `respond_claim.py` | 4.6 | plain | Formats the status, value at PTS (approved vs claimed for multi-line), a line-by-line summary, checks with clause references, and the next action. |
+| `escalate_claim.py` | 4.7 | plain | Hands the claim to a named owner (Neha Bansal or the Area Manager) with the reason, and lists which lines need the owner for multi-line claims. |
+| `extract_stock_risk.py` | 5.1 | model | Structured extraction of CFA or city, SKU, batch, invoice and stockist, and the intent (one of 7: the six risk checks plus `fact_lookup` for plain questions about a batch or SKU, including a bare code such as "SKU PFL1002"). |
 | `investigate_stock.py` | 5.2 | model + tools | gpt-4o-mini bound to the stock tools chooses lookups and counts trips. |
 | `stock_tools_node.py` | 5.3 | ToolNode | Runs the stock tool calls; results loop back to 5.2. |
 | `stk_investigate_router.py` | 5.4 | conditional | Goes to tools, escalate at the trip cap, or the policy check. |
-| `policy_check_stock.py` | 5.5 | rules + model | Computes findings for the intent; `rules.evaluate_stock` sets the risk (LOW, MEDIUM, HIGH or UNKNOWN), value at PTS and reason codes; the model explains. |
-| `respond_stock.py` | 5.6 | plain | Formats the risk, value, reason codes, explanation and next action. |
+| `policy_check_stock.py` | 5.5 | rules + model | Computes findings for the intent; `rules.evaluate_stock` sets the risk (LOW, MEDIUM, HIGH or UNKNOWN), value at PTS and reason codes; the model explains. For `fact_lookup` it skips the risk check and returns INFO (or NOT_FOUND) with an answer written in code from `stock_facts`, no value and no escalation. |
+| `respond_stock.py` | 5.6 | plain | Formats the risk, value, reason codes, explanation and next action; for INFO, just the facts. |
 | `escalate_stock.py` | 5.7 | plain | Hands HIGH-risk results or FEFO breaches to a named owner (Kavita Rao, Vaishali Kapoor, or Subhajit Banerjee for the East). |
 
 ### `agent/tools/`
@@ -118,8 +121,8 @@ node. The trip cap is `MAX_TRIPS` (default 4).
 ### `tests/` (pytest, no API key needed)
 | File | Description |
 |---|---|
-| `test_rules.py` | One test per business rule: windows, quantity cap, valuation, cover flags, at-risk projection, dispatch plan, FEFO, allocation. |
-| `test_gate.py` | Gate classification for claim, stock and reject, including write and injection requests. |
+| `test_rules.py` | One test per business rule: windows, quantity cap, valuation (incl. blank claim value), cover flags (incl. NOT_STOCKED) and cover gap, at-risk projection, dispatch plan (fully invoiced, short and valued), FEFO, allocation, NEED_INFO and missing/invalid invoice escalation, stockist/batch from invoice, expiry WARN, register claim date, multi-line claims, and INFO facts. |
+| `test_gate.py` | Gate classification for claim, stock and reject, including write and injection requests; every `EML-` email routes to claim; field-style input, return/expiry words and SKU-code questions; extract_claim guards (email id never a claim no., shorthand never a SKU code, multi-line header copy). |
 | `test_tools.py` | Tool lookups, and confirms that unknown codes return not-found rather than invented values. |
 | `test_graph.py` | End-to-end graph and API runs with a fake LLM: claim branch, escalation, trip cap, stock branch, not-found, reject. |
 
@@ -145,7 +148,7 @@ node. The trip cap is `MAX_TRIPS` (default 4).
 | `get_outward_rate(cnf_code, sku_code)` | Rolling 3-month average monthly outward packs for a SKU at a CFA. | `cnf_stock_snapshot.csv` |
 | `get_sales_history(cnf_code, sku_code, stockist_code, months)` | Monthly primary-sales packs (invoiced + free) for the last N months, with optional filters. | `primary_sales.csv` |
 | `get_allocation_share(cnf_code, sku_code)` | The CFA's derived share of national primary sales, allocated monthly volume, the 2-month ceiling, excess packs and value, and CFAs that are short on the same SKU. | `primary_sales.csv`, `cnf_stock_snapshot.csv` |
-| `get_dispatch_order(invoice_no, sku_code, cnf_code)` | FEFO dispatch plan for an order: eligible batches (≥60 days and ≥60% RSL) in expiry order, excluded batches, short qty. | `primary_sales.csv`, `cnf_stock_snapshot.csv` |
+| `get_dispatch_order(invoice_no, sku_code, cnf_code)` | Dispatch plan for an order. Batches already invoiced count as the dispatch; only the outstanding qty is planned from eligible stock (≥60 days and ≥60% RSL) in expiry order. Also returns excluded batches, short qty, earlier-expiry batches that were skipped, and invoiced batches below the RSL rule. | `primary_sales.csv`, `cnf_stock_snapshot.csv`, `batch_master.csv` |
 | `get_fefo_batches(cnf_code/city, sku_code)` | Shipments in the last month that broke FEFO: picked batch vs the earlier-expiry batch on hand, with invoice and pack counts. | `primary_sales.csv`, `cnf_stock_snapshot.csv` |
 | `get_sku_master(sku_code)` | SKU description, pack, shelf life, PTS, MRP; lists all SKUs if no code is given. | `sku_master.csv` |
 
@@ -158,6 +161,43 @@ node. The trip cap is `MAX_TRIPS` (default 4).
 3. **Model (gpt-4o-mini)**: field extraction (4.1, 5.1), choosing the next lookup (4.2, 5.2), and plain-language explanation (4.5, 5.5).
 4. The response contains: answer, status or risk, INR value at PTS, reason codes, policy checks, records, next action,
    escalation owner, tool evidence and node trace.
+
+---
+
+## 5. Decision rules added after the first build
+
+### Claims (`evaluate_claim`)
+| Situation | Result |
+|---|---|
+| Valid `CLM-` number | Register fields fill gaps; the **register claim date always wins** over a typed date or an email's received date. |
+| Batch number given | The batch is authoritative: its SKU comes from batch_master and product shorthand is ignored (no SKU mismatch check). |
+| Claimed expiry ≠ batch expiry | **WARN** (`EXPIRY_MATCH_WARN`); validation uses the batch-master expiry. WARN does not change the status. |
+| No stockist, valid invoice with one stockist | Stockist is taken from the invoice (a PASS check records this). |
+| No batch, invoice given | One batch on the invoice → used; several → matched by SKU code or full description, otherwise asked for (options listed with SKU descriptions). |
+| Invoice missing or not in primary sales | **ESCALATE** to the Area Manager (`INVOICE_MISSING` / `INVOICE_INVALID`, CO-POL-014 §5.4); other missing inputs are listed in the same message. |
+| Valid invoice but stockist, batch, qty or claim date missing | **NEED_INFO**: one message lists everything missing; the claim date is never defaulted. |
+| Blank claim value in the register | Treated as not stated (value reported, not compared). |
+| Several lines in one claim | Each line evaluated separately; overall ESCALATE > NEED_INFO > APPROVE / REJECT (all agree) > PARTIAL. Value = approved lines at PTS. |
+| STATUS answer with no credit note | Shows "not issued yet" instead of null. |
+
+### Stock (`evaluate_stock`)
+| Intent | Value at PTS | Risk notes |
+|---|---|---|
+| `shelf_life_lt_60pct`, `expiry_lt_60d` | Projected expiry exposure (stock that cannot sell before the 60-day block) | HIGH if any batch is under 60 days or exposure ≥ INR 1 lakh |
+| `stock_position` | Cover gap (packs to reach 1 month of cover × PTS) + expiry exposure, reported separately | `SALES_AT_RISK_COVER_GAP`; `NOT_STOCKED` (no stock and no outward) is not a stockout |
+| `dispatch_batches` | Short packs × PTS (lost sale, SOP 2.4) | `SHORT_SUPPLY` only for qty not invoiced and not available; `INVOICED_BATCH_DIFFERS_FROM_FEFO` only if an eligible earlier-expiry batch was skipped |
+| `allocation_excess` | Excess over the 2-month ceiling × PTS | HIGH on any excess |
+| `fact_lookup` | none | INFO / NOT_FOUND, no escalation |
+
+---
+
+## 6. Front end (`public/`)
+
+| File | What it does |
+|---|---|
+| `index.html` | Header bar (PA badge, title, Read-only / data date / model pills), query box, three sample cards (Finance · claims 1–5, Supply chain · stock 6–11, Info · lookup 12–13), and the output panels. Asset links carry a `?v=` version to avoid stale browser caches. |
+| `app.js` | Clicking a sample only loads it into the box; **Ask** runs it. Renders the answer with a small safe Markdown formatter (`md()`), the trace as a timeline (`traceStep()`), and tool evidence as cards (`evidenceCard()`). Fills the header pills from `/api/health`. All text is HTML-escaped. |
+| `style.css` | Dark-blue panel headers for Answer, Next action, Policy checks, Records, Workflow trace and Tool evidence; status badges (APPROVE, REJECT, ESCALATE, PARTIAL, NEED_INFO, INFO…); result colours (PASS, WARN, GAP, FAIL). |
 
 **Out of scope:** model training, retrieval, vector stores and embeddings, fine-tuning, multi-agent frameworks, MCP,
 and writes to any client system.

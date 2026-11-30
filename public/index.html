@@ -4,47 +4,60 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pfizer Assist</title>
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/style.css?v=15">
 </head>
 <body>
+<header class="top">
+  <div class="top-in">
+    <div class="mark" aria-hidden="true">PA</div>
+    <div class="ttl"><h1>Pfizer Assist</h1><div class="sub">Claims validation and batch-expiry / stock triage · General Medicines</div></div>
+    <div class="pills">
+      <span class="pill ro">Read-only pilot</span>
+      <span class="pill" id="asof">Data as of 30 Sep 2026</span>
+      <span class="pill" id="model"><span class="dot"></span>gpt-4o-mini</span>
+    </div>
+  </div>
+</header>
 <main>
-  <header>
-    <h1>Pfizer Assist</h1>
-    <p class="hint">Claims validation and batch-expiry / stock triage for the General Medicines trade channel. Read-only pilot · data as of 30 Sep 2026.</p>
-  </header>
   <form id="ask">
     <textarea id="q" rows="3" placeholder="e.g. Review claim CLM-2609-03036 · Is there excess stock of PFL1201 at CF-E01? · or paste a stockist claim email"></textarea>
     <button id="go">Ask</button>
   </form>
-  <div class="chips">
-    <p class="hint howto">Tip: include a claim number (CLM-…), stockist (STK…), batch, invoice (INV/…), CFA (CF-N01 or city) or SKU (PFL…). You can also paste a stockist email. Click a sample to run it:</p>
-    <span class="lbl">Finance</span>
-    <button class="chip" data-q="Review claim CLM-2609-03036 and tell me whether to approve or reject it">1. Review claim</button>
-    <button class="chip" data-q="What is the status of claim CLM-2606-02867?">2. Claim status</button>
-    <button class="chip" data-q="Validate the claim amount: Sir, resending our claim, please check: Amox-Clav 625, batch D2500228, exp Sep 2026, 241 strips, inv INV/N02/2506/039882. Stockist STK0043">3. Validate amount (email)</button>
-    <span class="lbl">Supply chain</span>
-    <button class="chip" data-q="Identify the batches that are below 60% of their remaining shelf life at Kolkata">4. &lt;60% shelf life</button>
-    <button class="chip" data-q="Identify all shipments in the last one month from CnF agents that did not pick the batches in FEFO order">5. FEFO breaches</button>
-    <button class="chip" data-q="Identify the batches for dispatch for my current dispatch order for invoice INV/N01/2609/083308">6. Dispatch batches</button>
-    <button class="chip" data-q="Identify the stock with less than 60 days to expiry at CF-N01">7. &lt;60 days to expiry</button>
-    <button class="chip" data-q="Validate allocation for excess stock with CnF agent CF-E01, SKU PFL1201">8. Allocation excess</button>
-    <button class="chip" data-q="Show stockout and low-cover SKUs at Lucknow">9. Stockouts / low cover</button>
-    <span class="lbl">Edge case</span>
-    <button class="chip" data-q="Review a claim from STK0043 for batch D2500228, 30 strips, near expiry, no invoice copy">10. Claim without invoice</button>
+  <p class="hint howto">Tip: include a claim number (CLM-…), stockist (STK…), batch, invoice (INV/…), CFA (CF-N01 or city) or SKU (PFL…). You can also paste a stockist email or cite one (EML-…). Click a sample to load it, then press Ask:</p>
+  <div class="groups">
+    <div class="group fin"><div class="gh">Finance · claims <small>Neha Bansal's team</small></div><div class="two">
+      <button class="chip sample" data-q="Review claim CLM-2609-03036 and tell me whether to approve or reject it"><span class="n">1</span><span class="txt"><span class="t">Review claim</span><span class="q">Review claim CLM-2609-03036 and tell me whether to approve or reject it</span></span></button>
+      <button class="chip sample" data-q="What is the status of claim CLM-2606-02867?"><span class="n">2</span><span class="txt"><span class="t">Claim status</span><span class="q">What is the status of claim CLM-2606-02867?</span></span></button>
+      <button class="chip sample" data-q="Validate the claim amount: Sir, resending our claim, please check: Amox-Clav 625, batch D2500228, exp Sep 2026, 241 strips, inv INV/N02/2506/039882. Stockist STK0043, claimed date 2026-10-01"><span class="n">3</span><span class="txt"><span class="t">Validate amount (email)</span><span class="q">Sir, resending our claim… Amox-Clav 625, batch D2500228, 241 strips</span></span></button>
+      <button class="chip sample" data-q="Review EML-002"><span class="n">4</span><span class="txt"><span class="t">Multi-line email</span><span class="q">EML-002: 3 batches checked line by line</span></span></button>
+      <button class="chip sample" data-q="Review a claim from STK0043 for batch D2500228, 30 strips, near expiry, no invoice copy"><span class="n">5</span><span class="txt"><span class="t">No invoice → escalates</span><span class="q">STK0043, batch D2500228, 30 strips, no invoice copy</span></span></button>
+    </div></div>
+    <div class="group sc"><div class="gh">Supply chain · stock <small>Kavita Rao · C&amp;F managers</small></div><div class="two">
+      <button class="chip sample" data-q="Identify the batches that are below 60% of their remaining shelf life at Kolkata"><span class="n">6</span><span class="txt"><span class="t">&lt;60% shelf life</span><span class="q">Batches below 60% shelf life at Kolkata</span></span></button>
+      <button class="chip sample" data-q="Identify all shipments in the last one month from CnF agents that did not pick the batches in FEFO order"><span class="n">7</span><span class="txt"><span class="t">FEFO breaches</span><span class="q">Shipments last month not picked in FEFO order</span></span></button>
+      <button class="chip sample" data-q="Identify the batches for dispatch for my current dispatch order for invoice INV/N01/2609/083308"><span class="n">8</span><span class="txt"><span class="t">Dispatch batches</span><span class="q">Batches for invoice INV/N01/2609/083308</span></span></button>
+      <button class="chip sample" data-q="Identify the stock with less than 60 days to expiry at CF-N01"><span class="n">9</span><span class="txt"><span class="t">&lt;60 days to expiry</span><span class="q">Stock with &lt;60 days to expiry at CF-N01</span></span></button>
+      <button class="chip sample" data-q="Validate allocation for excess stock with CnF agent CF-E01, SKU PFL1201"><span class="n">10</span><span class="txt"><span class="t">Allocation excess</span><span class="q">Excess stock at CF-E01, SKU PFL1201</span></span></button>
+      <button class="chip sample" data-q="Show stockout and low-cover SKUs at Lucknow"><span class="n">11</span><span class="txt"><span class="t">Stockouts / low cover</span><span class="q">Stockout and low-cover SKUs at Lucknow</span></span></button>
+    </div></div>
+    <div class="group info"><div class="gh">Info · lookup <small>no risk check</small></div>
+      <button class="chip sample" data-q="Tell me about SKU PFL1201"><span class="n">12</span><span class="txt"><span class="t">SKU info</span><span class="q">PFL1201: product, PTS, shelf life, stock by CFA</span></span></button>
+      <button class="chip sample" data-q="What is the expiry date of batch D2500228"><span class="n">13</span><span class="txt"><span class="t">Batch info</span><span class="q">D2500228: expiry, mfg date, shelf life left</span></span></button>
+    </div>
   </div>
   <p id="status" class="hint"></p>
 
   <section id="out" hidden>
     <div class="verdict"><span id="badge" class="badge"></span><span id="value"></span><span id="owner"></span></div>
     <div id="codes" class="codes"></div>
-    <h2>Answer</h2><p id="explanation"></p>
-    <h2>Next action</h2><p id="next"></p>
-    <div id="checksWrap"><h2>Policy checks</h2><table id="checks"></table></div>
-    <div id="rowsWrap"><h2>Records</h2><div class="scroll"><table id="rows"></table></div></div>
-    <details><summary>Workflow trace</summary><ol id="trace"></ol></details>
-    <details><summary>Tool evidence</summary><pre id="evidence"></pre></details>
+    <div class="panel"><h2>Answer</h2><div id="explanation" class="answer pbody"></div></div>
+    <div class="panel"><h2>Next action</h2><p id="next" class="pbody"></p></div>
+    <div id="checksWrap" class="panel"><h2>Policy checks</h2><div class="ptable"><table id="checks"></table></div></div>
+    <div id="rowsWrap" class="panel"><h2>Records</h2><div class="ptable scroll"><table id="rows"></table></div></div>
+    <details class="panel trace"><summary id="traceHead">Workflow trace</summary><ol id="trace" class="tl"></ol></details>
+    <details class="panel"><summary id="evidenceHead">Tool evidence</summary><div id="evidence" class="ev"></div></details>
   </section>
 </main>
-<script src="/app.js"></script>
+<script src="/app.js?v=15"></script>
 </body>
 </html>

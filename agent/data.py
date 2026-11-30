@@ -81,7 +81,7 @@ def claims() -> list[dict]:
     rows = _read("expiry_claims.csv")
     for r in rows:
         r["qty_claimed"] = int(float(r["qty_claimed"] or 0))
-        r["claim_value_inr"] = float(r["claim_value_inr"] or 0)
+        r["claim_value_inr"] = float(r["claim_value_inr"]) if r["claim_value_inr"] else None  # blank = not stated
         r["batch_no"] = norm(r["batch_no"])
         r["stockist_code"] = norm(r["stockist_code"])
     return rows
@@ -90,6 +90,17 @@ def claims() -> list[dict]:
 @lru_cache(maxsize=1)
 def claims_by_no() -> dict:
     return {norm(r["claim_no"]): r for r in claims()}
+
+
+@lru_cache(maxsize=1)
+def emails_by_id() -> dict:
+    """claim_emails.csv keyed by EML-xxx (stockist emails sent to the claims mailbox)."""
+    return {norm(r["email_id"]): r for r in _read("claim_emails.csv")}
+
+
+def email_ids(text: str) -> list[str]:
+    import re
+    return [norm(m) for m in re.findall(r"\bEML-\d+\b", text or "", flags=re.I)]
 
 
 @lru_cache(maxsize=1)

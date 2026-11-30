@@ -13,6 +13,9 @@ def escalate_claim(state: dict) -> dict:
         reason = state.get("claim_reason")
         status = "ESCALATE"
     f = state.get("findings") or {}
+    if f.get("line_results"):  # multi-line claim: say which lines need the owner
+        reason = (reason or "") + "\n" + "\n".join(f"- L{r['line']} batch {r['batch_no']}: {r['status']} - {r['issues']}"
+                                                   for r in f["rows"])
     checks = "\n".join(f"- [{c['result']}] {c['check']}: {c['detail']} ({c['ref']})" for c in f.get("checks", []))
     ans = (f"Claim status: ESCALATE to {owner}\n\nReason: {reason}\n\n{state.get('explanation', '')}\n\n{checks}\n\n"
            "Next action: the named owner reviews the evidence and decides; nothing is written to any system.")

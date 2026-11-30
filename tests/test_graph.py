@@ -92,3 +92,10 @@ def test_reject_path_needs_no_model(monkeypatch):
 
 def test_health():
     assert TestClient(app).get("/api/health").json()["ok"] is True
+
+
+def test_policy_check_stock_fact_lookup_has_no_risk():
+    from agent.nodes.policy_check_stock import policy_check_stock
+    out = policy_check_stock({"stock_query": {"intent": "fact_lookup", "batch_no": "D2500228"}})
+    assert out["stock_risk"] == "INFO" and out["stock_risk_value_inr"] is None and out["escalate_to"] is None
+    assert "Expiry date" in out["explanation"]

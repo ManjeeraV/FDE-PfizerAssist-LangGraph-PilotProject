@@ -23,7 +23,8 @@ class Ask(BaseModel):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "model": MODEL, "model_key_set": key_configured()}
+    from agent.data import as_of
+    return {"ok": True, "model": MODEL, "model_key_set": key_configured(), "as_of": as_of().isoformat()}
 
 
 @app.post("/api/ask")

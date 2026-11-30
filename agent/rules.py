@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from agent import data as D
 from agent import policy as P
 
-PASS, FAIL, GAP = "PASS", "FAIL", "GAP"
+PASS, FAIL, GAP, WARN = "PASS", "FAIL", "GAP", "WARN"  # WARN is shown to the user but does not change the status
 
 
 def _chk(name, result, detail, ref):
@@ -47,11 +47,13 @@ def check_batch(sku_code: str, batch_no: str, expiry_claimed: date | None) -> tu
     b = D.batches().get(D.norm(batch_no))
     if not b:
         return _chk("batch_exists", FAIL, f"Batch {batch_no} not in batch master", "batch_master.csv"), None
-    if sku_code and b["sku_code"] != D.norm(sku_code):
-        return _chk("sku_batch_match", FAIL, f"Batch {batch_no} belongs to {b['sku_code']}, not {sku_code}", "batch_master.csv"), b
+    # The batch number is authoritative: its SKU comes from batch_master, so product shorthand
+    # in the claim ("Amlo 5", "Amox-Clav 625") is not compared with the SKU description.
     real = D.d(b["expiry_date"])
     if expiry_claimed and real and (expiry_claimed.year, expiry_claimed.month) != (real.year, real.month):
-        return _chk("expiry_match", FAIL, f"Claimed expiry {expiry_claimed} vs batch master {real}", "batch_master.csv"), b
+        # the batch is authoritative: validate on the batch-master expiry and warn about the claimed one
+        return _chk("expiry_match", WARN, f"Claimed expiry {expiry_claimed} does not match batch {batch_no} expiry {real}; "
+                    f"the batch-master expiry {real} is used for validation", "batch_master.csv"), b
     return _chk("sku_batch_expiry_match", PASS, f"Batch {batch_no} = {b['sku_code']}, expiry {real}", "batch_master.csv"), b
 
 
@@ -119,8 +121,8 @@ def check_duplicates(prior: list[dict]) -> dict:
 def cn_status(rec: dict) -> dict:
     """Credit note status and TAT vs the 30-day policy."""
     cd, cn = D.d(rec.get("claim_date")), D.d(rec.get("credit_note_date"))
-    out = {"status": rec.get("status"), "credit_note_no": rec.get("credit_note_no") or None,
-           "credit_value_inr": rec.get("credit_value_inr") or None}
+    out = {"status": rec.get("status"), "credit_note_no": rec.get("credit_note_no") or "not issued yet",
+           "credit_value_inr": rec.get("credit_value_inr") or "not issued yet"}
     if cd and cn:
         out["tat_days"] = (cn - cd).days
         out["within_30_days"] = out["tat_days"] <= P.CN_SETTLEMENT_DAYS
@@ -128,6 +130,36 @@ def cn_status(rec: dict) -> dict:
         out["days_open"] = (D.as_of() - cd).days
         out["overdue"] = out["days_open"] > P.CN_SETTLEMENT_DAYS
     return out
+
+
+def sku_label(sku: str) -> str:
+    """'PFL1002 (Amoxicillin 500 mg + Clavulanic acid 125 mg tablets)' when the code is known."""
+    s = D.skus().get(D.norm(sku or ""))
+    return f"{s['sku_code']} ({s['product_description']})" if s else (sku or "")
+
+
+def stockist_from_invoice(invoice_ref: str) -> str | None:
+    """The stockist billed on this invoice, only if the invoice resolves to exactly one stockist."""
+    found = {r["stockist_code"] for r in D.sales_by_invoice().get(D.norm(invoice_ref), [])}
+    return found.pop() if len(found) == 1 else None
+
+
+def batch_from_invoice(invoice_ref: str, stockist_code: str | None, product: str | None) -> tuple[str | None, list]:
+    """Find the batch when the claim gives no batch number.
+    One batch on the invoice -> use it. Several -> keep those whose SKU code or full description matches
+    the product as written; if still not exactly one, return the options so the user can be asked."""
+    lines = [r for r in D.sales_by_invoice().get(D.norm(invoice_ref), [])
+             if not stockist_code or r["stockist_code"] == D.norm(stockist_code)]
+    opts = list({r["batch_no"]: {"batch_no": r["batch_no"], "sku_code": r["sku_code"]} for r in lines}.values())
+    if len(opts) == 1:
+        return opts[0]["batch_no"], opts
+    p = (product or "").strip().lower()
+    if p:
+        hit = [o for o in opts if p == o["sku_code"].lower()
+               or p == D.skus().get(o["sku_code"], {}).get("product_description", "").lower()]
+        if len(hit) == 1:
+            return hit[0]["batch_no"], opts
+    return None, opts
 
 
 def evaluate_claim(fields: dict) -> dict:
@@ -147,18 +179,55 @@ def evaluate_claim(fields: dict) -> dict:
                          ("claim_value_inr", "claimed_value_inr"), ("cnf_code", "cnf_code")):
             if not f.get(k):
                 f[k] = register[k_reg]
+        # a registered claim was lodged on its register date: that wins over an email received_date or a typed date
+        if register.get("claim_date"):
+            f["claim_date"] = register["claim_date"]
+    notes = []
+    if not f.get("stockist_code") and f.get("invoice_ref"):
+        found = stockist_from_invoice(f["invoice_ref"])
+        if found:
+            f["stockist_code"] = found
+            notes.append(_chk("stockist_identified", PASS, f"Stockist {found} taken from invoice {f['invoice_ref']}", "primary_sales.csv"))
+    options = []
+    if not f.get("batch_no") and f.get("invoice_ref"):
+        found, options = batch_from_invoice(f["invoice_ref"], f.get("stockist_code"), f.get("sku_code") or f.get("product"))
+        if found:
+            f["batch_no"] = found
     batch = D.batches().get(D.norm(f.get("batch_no")))
-    if batch and not f.get("sku_code"):
+    if batch:  # batch is authoritative: take the SKU from batch_master, ignore product shorthand
+        if f.get("sku_code") and D.norm(f["sku_code"]) != batch["sku_code"]:
+            f["product_as_written"] = f["sku_code"]
         f["sku_code"] = batch["sku_code"]
-    missing = [k for k in ("stockist_code", "batch_no", "qty_claimed") if not f.get(k)]
+
+    # every missing input is asked for together; no defaults (the claim window depends on claim_date)
+    missing = [k for k in ("stockist_code", "batch_no", "qty_claimed", "claim_date") if not f.get(k)]
+    if f.get("claim_date") and not D.d(f["claim_date"]):
+        missing.append("claim_date")
+    # no invoice, or an invoice number not in primary sales: §5.4 needs Area Manager purchase-ledger evidence -> escalate
+    inv_ok = bool(f.get("invoice_ref")) and bool(D.sales_by_invoice().get(D.norm(f["invoice_ref"])))
+    if not inv_ok:
+        code = "INVOICE_INVALID" if f.get("invoice_ref") else "INVOICE_MISSING"
+        what = (f"Invoice {f['invoice_ref']} is not in primary sales" if f.get("invoice_ref")
+                else "No invoice reference given")
+        also = f" Also missing: {', '.join(m.replace('_', ' ') for m in missing)}." if missing else ""
+        return {"status": "ESCALATE", "reason_codes": [code] + ["MISSING_" + m.upper() for m in missing],
+                "missing": missing, "claim": f, "value_at_pts": None, "escalate_to": P.OWNERS["area_manager"],
+                "checks": notes + [_chk("invoice_evidence", GAP, f"{what}; the purchase must be verified against the "
+                                        "stockist's purchase ledger and approved by the Area Manager." + also,
+                                        "CO-POL-014 5.4, primary_sales.csv")]}
     if missing:
-        return {"status": "ESCALATE", "reason_codes": ["INSUFFICIENT_DETAILS"], "missing": missing, "claim": f,
-                "checks": [_chk("required_fields", GAP, f"Missing: {', '.join(missing)}", "CO-POL-014 5.3")],
-                "value_at_pts": None, "escalate_to": P.OWNERS["cnf_verifier"]}
+        ask =", ".join(m.replace("_", " ").replace("qty", "quantity") for m in missing)
+        detail = f"Please provide {ask}."
+        if "batch_no" in missing and len(options) > 1:
+            detail += (f" Invoice {f['invoice_ref']} has {len(options)} batches: "
+                       + "; ".join(f"{o['batch_no']} = {sku_label(o['sku_code'])}" for o in options))
+        return {"status": "NEED_INFO", "reason_codes": ["MISSING_" + m.upper() for m in missing], "missing": missing,
+                "batch_options": options, "claim": f, "value_at_pts": None, "escalate_to": None,
+                "checks": notes + [_chk("required_fields", GAP, detail, "CO-POL-014 5.3")]}
     if D.norm(f["stockist_code"]) not in D.stockists():
         return {"status": "REJECT", "reason_codes": ["STOCKIST_NOT_FOUND"], "claim": f, "value_at_pts": None, "escalate_to": None,
                 "checks": [_chk("stockist_exists", FAIL, f"Stockist {f['stockist_code']} not in stockist master", "stockist_master.csv")]}
-    claim_date = D.d(f.get("claim_date") or "") or D.as_of()
+    claim_date = D.d(f["claim_date"])
     qty = int(f["qty_claimed"])
     checks = []
     c_batch, b = check_batch(f.get("sku_code"), f["batch_no"], D.d(f.get("expiry_date_as_claimed") or ""))
@@ -172,7 +241,7 @@ def evaluate_claim(fields: dict) -> dict:
     billed = billed_qty(f["stockist_code"], f["batch_no"])
     prior = earlier_claims(f["stockist_code"], f["batch_no"], f.get("claim_no"), before=claim_date)
     checks.append(check_quantity(qty, billed, prior))
-    c_val, value = check_value(qty, f.get("sku_code") or (b or {}).get("sku_code"), f.get("claimed_value_inr") and float(f["claimed_value_inr"]))
+    c_val, value = check_value(qty, f.get("sku_code") or (b or {}).get("sku_code"), float(f["claimed_value_inr"]) if f.get("claimed_value_inr") not in (None, "") else None)
     checks.append(c_val)
     checks.append(check_duplicates(prior))
 
@@ -191,6 +260,46 @@ def evaluate_claim(fields: dict) -> dict:
     return out
 
 
+def evaluate_claims(lines: list[dict]) -> dict:
+    """Multi-line claim (e.g. one email listing several batches): evaluate_claim on each line, then summarise.
+    Overall: ESCALATE if any line needs a named owner, else NEED_INFO if any line lacks input,
+    else APPROVE / REJECT when all lines agree, else PARTIAL (some approve, some reject)."""
+    results = []
+    for i, line in enumerate(lines, 1):
+        v = evaluate_claim(line)
+        v["line"] = i
+        results.append(v)
+    st = [v["status"] for v in results]
+    if "ESCALATE" in st:
+        status = "ESCALATE"
+    elif "NEED_INFO" in st:
+        status = "NEED_INFO"
+    elif all(s == "APPROVE" for s in st):
+        status = "APPROVE"
+    elif all(s == "REJECT" for s in st):
+        status = "REJECT"
+    else:
+        status = "PARTIAL"
+    owners = [v["escalate_to"] for v in results if v["status"] == "ESCALATE" and v.get("escalate_to")]
+    checks, rows, codes, missing = [], [], [], []
+    for v in results:
+        c = v.get("claim") or {}
+        tag = f"L{v['line']} {c.get('batch_no') or c.get('product') or ''}".strip()
+        checks += [{**k, "check": f"{tag}: {k['check']}"} for k in v["checks"]]
+        codes += [f"L{v['line']}_{r}" for r in v["reason_codes"]]
+        missing += [f"line {v['line']} {m}" for m in v.get("missing", [])]
+        rows.append({"line": v["line"], "product": c.get("product_as_written") or c.get("product"),
+                     "sku": sku_label(c.get("sku_code")) if c.get("sku_code") else None, "batch_no": c.get("batch_no"),
+                     "qty_claimed": c.get("qty_claimed"), "invoice_ref": c.get("invoice_ref"), "status": v["status"],
+                     "value_at_pts": v.get("value_at_pts"),
+                     "issues": "; ".join(k["detail"] for k in v["checks"] if k["result"] != PASS) or "All checks passed"})
+    approved = round(sum(v["value_at_pts"] or 0 for v in results if v["status"] == "APPROVE"), 2)
+    return {"status": status, "reason_codes": codes, "checks": checks, "rows": rows, "line_results": results,
+            "summary": {s: st.count(s) for s in dict.fromkeys(st)}, "value_at_pts": approved,
+            "total_claimed_at_pts": round(sum(v["value_at_pts"] or 0 for v in results), 2),
+            "missing": missing, "escalate_to": "; ".join(dict.fromkeys(owners)) or None}
+
+
 # ============================== STOCK ==============================
 
 def _batch_life(batch_no: str, expiry: date, as_of: date) -> dict:
@@ -203,6 +312,67 @@ def _batch_life(batch_no: str, expiry: date, as_of: date) -> dict:
         sku = D.skus().get(b.get("sku_code", ""), {})
         total = int(float(sku.get("shelf_life_months") or 24) * P.DAYS_PER_MONTH)
     return {"days_to_expiry": days_left, "rsl_pct": round(100 * days_left / total, 1) if total else None}
+
+
+def stock_facts(batch_no: str | None = None, sku: str | None = None, cnf: str | None = None) -> dict:
+    """fact_lookup: plain facts about a batch or SKU from batch_master, sku_master and the latest snapshot. No risk."""
+    as_of = D.as_of()
+    out = {"as_of": as_of.isoformat()}
+    if batch_no:
+        b = D.batches().get(D.norm(batch_no))
+        if not b:
+            return {"found": False, "error": f"Batch {batch_no} is not in the batch master"}
+        sku = b["sku_code"]
+        exp = D.d(b["expiry_date"])
+        out["batch"] = {"batch_no": b["batch_no"], "sku_code": sku, "mfg_site": b["mfg_site"], "mfg_date": b["mfg_date"],
+                        "expiry_date": b["expiry_date"], "batch_qty_packs": b["batch_qty_packs"],
+                        **_batch_life(b["batch_no"], exp, as_of)}
+    if sku:
+        s = D.skus().get(D.norm(sku))
+        if not s:
+            return {"found": False, "error": f"SKU {sku} is not in the SKU master"}
+        out["sku"] = {k: s[k] for k in ("sku_code", "product_description", "pack", "therapy_area", "shelf_life_months",
+                                         "storage", "pts_inr", "mrp_inr") if k in s}
+        snap = [r for r in D.latest_snapshot(cnf, s["sku_code"]) if r["qty_on_hand_packs"] > 0
+                and (not batch_no or r["batch_no"] == D.norm(batch_no))]
+        out["stock"] = [{"cnf_code": r["cnf_code"], "cnf_city": r["cnf_city"], "batch_no": r["batch_no"],
+                         "expiry_date": r["expiry_date"], "qty_on_hand_packs": r["qty_on_hand_packs"]} for r in snap]
+        out["snapshot_date"] = D.latest_snapshot_date()
+    if not (batch_no or sku):
+        return {"found": False, "error": "Give a batch number or SKU code to look up"}
+    out["found"] = True
+    return out
+
+
+def describe_stock_facts(f: dict) -> str:
+    """Plain-language answer built in code (exact values, no model)."""
+    if not f.get("found"):
+        return f.get("error", "Not found.")
+    lines = []
+    s, b = f.get("sku") or {}, f.get("batch")
+    if b:
+        lines.append(f"**Batch {b['batch_no']}** is {s.get('sku_code')} ({s.get('product_description')}).")
+        lines.append(f"- **Expiry date:** {b['expiry_date']} ({b['days_to_expiry']} days from {f['as_of']}; "
+                     f"{b['rsl_pct']}% of shelf life remaining)")
+        lines.append(f"- **Manufactured:** {b['mfg_date']} at {b['mfg_site']}; batch size {int(float(b['batch_qty_packs'] or 0)):,} packs")
+    elif s:
+        lines.append(f"**{s['sku_code']}** is {s.get('product_description')} ({s.get('pack')}).")
+    if s:
+        lines.append(f"- **Shelf life:** {s.get('shelf_life_months')} months · **PTS:** INR {s.get('pts_inr')} · "
+                     f"**MRP:** INR {s.get('mrp_inr')} · {s.get('therapy_area')}")
+    stock = f.get("stock") or []
+    if stock:
+        tot = sum(r["qty_on_hand_packs"] for r in stock)
+        by_cnf = defaultdict(lambda: [0, "", 0])  # packs, city, batches
+        for r in stock:
+            a = by_cnf[r["cnf_code"]]
+            a[0] += r["qty_on_hand_packs"]; a[1] = r["cnf_city"]; a[2] += 1
+        lines.append(f"- **Stock on hand ({f['snapshot_date']}):** {tot:,} packs")
+        lines += [f"  - {c} {city}: {q:,} packs" + (f" in {n} batches" if n > 1 else "")
+                  for c, (q, city, n) in sorted(by_cnf.items())]
+    elif s:
+        lines.append(f"- **Stock on hand ({f.get('snapshot_date')}):** none at the C&F agents")
+    return "\n".join(lines)
 
 
 def _pts(sku):
@@ -250,6 +420,8 @@ def batches_expiring_within(days: int = P.MIN_DAYS_TO_EXPIRY_DISPATCH, cnf: str 
 
 
 def cover_flag(qty: int, outward: float) -> tuple[str, float | None]:
+    if qty <= 0 and outward <= 0:
+        return "NOT_STOCKED", None  # no stock and no demand: the SKU is not sold at this CFA
     if qty <= 0:
         return "STOCKOUT", 0.0
     if outward <= 0:
@@ -279,8 +451,11 @@ def stock_position(cnf: str | None = None, sku: str | None = None) -> list[dict]
     out = []
     for (c, s), a in sorted(agg.items()):
         flag, cover = cover_flag(a["qty"], a["outward"])
+        # packs needed to reach 1 month of cover: the sales at risk from a stockout / low cover
+        gap = int(round(max(0.0, a["outward"] * P.LOW_COVER_MONTHS - a["qty"]))) if flag in ("STOCKOUT", "LOW_COVER") else 0
         out.append({"cnf_code": c, "cnf_city": a["city"], "sku_code": s, "qty_on_hand_packs": a["qty"],
                     "avg_monthly_outward_packs": a["outward"], "cover_months": cover, "cover_flag": flag,
+                    "cover_gap_packs": gap, "cover_gap_inr": round(gap * _pts(s), 2),
                     "projected_at_risk_packs": a["at_risk"], "exposure_inr": round(a["exposure"], 2)})
     return out
 
@@ -340,21 +515,38 @@ def dispatch_batches(invoice_no: str, sku: str | None = None, cnf: str | None = 
     for s in sorted({l["sku_code"] for l in lines}):
         sl = [l for l in lines if l["sku_code"] == s]
         need = max(l["ordered_qty"] for l in sl) or sum(l["invoiced_qty"] for l in sl)
+        invoiced = sum(l["invoiced_qty"] for l in sl)
         stock = sorted((r for r in D.latest_snapshot(lines[0]["cnf_code"], s) if r["batch_no"] and r["qty_on_hand_packs"] > 0),
                        key=lambda r: r["expiry_date"])
-        picks, excluded, left = [], [], need
+        # batches already invoiced on this order are the dispatch; only the outstanding qty is planned from stock
+        picks, invoiced_below_rsl = [], []
+        for l in sl:
+            if l["batch_no"] and l["invoiced_qty"] > 0:
+                exp = (D.batches().get(l["batch_no"]) or {}).get("expiry_date", "")
+                life = _batch_life(l["batch_no"], D.d(exp), as_of) if exp else {}
+                picks.append({"batch_no": l["batch_no"], "expiry_date": exp, "qty": l["invoiced_qty"], "source": "invoiced", **life})
+                if life and (life["days_to_expiry"] < P.MIN_DAYS_TO_EXPIRY_DISPATCH or (life["rsl_pct"] or 0) < P.MIN_RSL_PCT_AT_DISPATCH):
+                    invoiced_below_rsl.append(l["batch_no"])
+        excluded, left = [], max(0, need - invoiced)
+        eligible = []
         for r in stock:
             life = _batch_life(r["batch_no"], D.d(r["expiry_date"]), as_of)
             if life["days_to_expiry"] < P.MIN_DAYS_TO_EXPIRY_DISPATCH or (life["rsl_pct"] or 0) < P.MIN_RSL_PCT_AT_DISPATCH:
                 excluded.append({"batch_no": r["batch_no"], "expiry_date": r["expiry_date"], **life})
                 continue
+            eligible.append(r)
             if left <= 0:
-                break
+                continue
             take = min(left, r["qty_on_hand_packs"])
-            picks.append({"batch_no": r["batch_no"], "expiry_date": r["expiry_date"], "qty": take, **life})
+            picks.append({"batch_no": r["batch_no"], "expiry_date": r["expiry_date"], "qty": take, "source": "stock (FEFO)", **life})
             left -= take
-        plans.append({"sku_code": s, "required_packs": need, "picks": picks, "short_packs": max(0, left),
-                      "excluded_batches": excluded, "invoiced_batches": [l["batch_no"] for l in sl]})
+        inv_exp = [p["expiry_date"] for p in picks if p["source"] == "invoiced" and p["expiry_date"]]
+        earlier = [r["batch_no"] for r in eligible if inv_exp and r["expiry_date"] < min(inv_exp)
+                   and r["batch_no"] not in {l["batch_no"] for l in sl}]
+        plans.append({"sku_code": s, "required_packs": need, "invoiced_packs": invoiced, "picks": picks,
+                      "short_packs": max(0, left), "excluded_batches": excluded,
+                      "invoiced_batches": [l["batch_no"] for l in sl], "fefo_earlier_batches": earlier,
+                      "invoiced_below_rsl": invoiced_below_rsl})
     return {"found": True, "invoice_no": invoice_no, "cnf_code": lines[0]["cnf_code"], "stockist_code": lines[0]["stockist_code"],
             "as_of": as_of.isoformat(), "lines": plans}
 
@@ -408,6 +600,15 @@ def evaluate_stock(intent: str, findings: dict) -> dict:
                 codes.append(f)
         if value > 0:
             codes.append("PROJECTED_EXPIRY_EXPOSURE")
+        if intent == "stock_position":  # stockout / low cover: value the sales at risk (gap to 1 month of cover)
+            gap = sum(r.get("cover_gap_inr", 0) for r in rows)
+            findings["expiry_exposure_inr"] = round(value, 2)
+            findings["cover_gap_inr"] = round(gap, 2)
+            findings["flag_counts"] = {f: sum(r.get("cover_flag") == f for r in rows)
+                                       for f in ("STOCKOUT", "LOW_COVER", "NORMAL", "HIGH_COVER", "NO_MOVEMENT", "NOT_STOCKED")}
+            if gap > 0:
+                codes.append("SALES_AT_RISK_COVER_GAP")
+            value += gap
         owner = P.OWNERS["supply_chain"]
     elif intent == "fefo_violation":
         if rows:
@@ -418,10 +619,13 @@ def evaluate_stock(intent: str, findings: dict) -> dict:
         for l in findings.get("lines", []):
             if l["short_packs"]:
                 codes.append("SHORT_SUPPLY")
+                value += l["short_packs"] * _pts(l["sku_code"])  # unsupplied qty is cancelled (SOP 2.4): lost sale at PTS
             if l["excluded_batches"]:
                 codes.append("BATCHES_EXCLUDED_RSL")
-            if set(l["invoiced_batches"]) - {p["batch_no"] for p in l["picks"]}:
+            if l.get("fefo_earlier_batches"):  # an eligible earlier-expiry batch was on hand but not invoiced
                 codes.append("INVOICED_BATCH_DIFFERS_FROM_FEFO")
+            if l.get("invoiced_below_rsl"):
+                codes.append("INVOICED_BATCH_BELOW_RSL")
         owner = P.OWNERS["supply_chain"]
     elif intent == "allocation_excess":
         value = findings.get("excess_value_inr", 0)
