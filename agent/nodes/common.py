@@ -24,8 +24,10 @@ def run_tool_calls(state: dict, tools: list, node: str) -> dict:
     msgs, evidence = [], []
     for call in getattr(state["messages"][-1], "tool_calls", []) or []:
         tool = by_name.get(call["name"])
+        # the model sends null for optional filters it does not need; drop them so the tool's default ("") applies
+        args = {k: v for k, v in (call.get("args") or {}).items() if v is not None}
         try:
-            result = tool.invoke(call["args"]) if tool else {"error": f"Unknown tool {call['name']}"}
+            result = tool.invoke(args) if tool else {"error": f"Unknown tool {call['name']}"}
         except Exception as e:  # a bad argument must not crash the graph
             result = {"error": f"{type(e).__name__}: {e}"}
         msgs.append(ToolMessage(content=to_json(result), tool_call_id=call["id"], name=call["name"]))
