@@ -70,7 +70,17 @@ function table(el, rows) {
   return true;
 }
 
+function closeDrill() {
+  const d = document.getElementById("drill");
+  if (d) d.hidden = true;
+  document.querySelectorAll(".dash .sel").forEach((x) => x.classList.remove("sel"));
+}
+
 async function ask(question) {
+  // while the workflow runs: minimize the widget panels, close the records panel and clear the old answer
+  closeDrill();
+  document.querySelectorAll(".wpanel").forEach((p) => setMin(p, true, false));
+  $("out").hidden = true;
   $("status").textContent = "Running the workflow…";
   $("go").disabled = true;
   try {
@@ -113,3 +123,99 @@ fetch("/api/health").then((r) => r.json()).then((h) => {
   $("model").innerHTML = `<span class="dot ${ok ? "" : "off"}"></span>${esc(h.model)} · ${ok ? "online" : "key missing"}`;
   if (h.as_of) $("asof").textContent = "Data as of " + ((d) => `${+d[2]} ${"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[+d[1] - 1]} ${d[0]}`)(h.as_of.split("-"));
 }).catch(() => { $("model").innerHTML = `<span class="dot off"></span>API unreachable`; });
+
+// ------------------------------------------------------------ dashboard widgets (read-only)
+const lakh = (v) => "₹" + (v >= 1e7 ? (v / 1e7).toFixed(2) + " Cr" : (v / 1e5).toFixed(1) + " L");
+let drillRows = [], drillName = "";
+
+function tile(key, cls, label, value, sub) {
+  return `<div class="k ${cls}" data-key="${esc(key)}" tabindex="0" role="button"><div class="l">${esc(label)}</div>` +
+    `<div class="v">${esc(value)}</div><div class="s">${esc(sub)}</div></div>`;
+}
+
+async function loadDash() {
+  try {
+    const s = await (await fetch("/api/stats")).json();
+    const colors = { expired: "red", "0-30": "or", "30-60": "am", "60-90": "yl", "90-365": "gr" };
+    $("dashBatchSub").textContent = "batch master · as of " + s.as_of;
+    $("dashBatches").innerHTML = s.batch_buckets.map((b) => tile("batches:" + b.key, colors[b.key], b.label, b.batches,
+      (b.blocked ? "blocked · " : "") + `${b.with_stock} with stock` + (b.with_stock ? " · " + lakh(b.stock_value_inr) : ""))).join("");
+    const c = s.claims;
+    $("dashClaims").innerHTML =
+      tile("pending", "bl", "Pending claims", c.pending, `${c.pending_overdue} open > ${c.settlement_days} days`) +
+      tile("pending_value", "bl", "Pending amount", lakh(c.pending_inr), "claim value, or qty × PTS") +
+      tile("pending_no_invoice", "am wide", "Pending without invoice no.", c.no_invoice, `${lakh(c.no_invoice_inr)} · need Area Manager approval (§5.4)`);
+    const max = Math.max(...c.by_cnf.map((x) => x.pending), 1);
+    $("dashCnf").innerHTML = `<div class="l">Pending by C&amp;F agent</div>` + c.by_cnf.map((x) =>
+      `<div class="bar" data-key="pending_cnf:${esc(x.cnf_code)}" tabindex="0" role="button"><span class="n">${esc(x.cnf_code)}</span>` +
+      `<span class="t"><i style="width:${(100 * x.pending / max).toFixed(0)}%"></i></span><span class="c">${x.pending} · ${lakh(x.pending_inr)}</span></div>`).join("");
+    $("dash").hidden = false;
+  } catch (e) { /* widgets are optional: the query box still works */ }
+}
+
+async function drill(key, el) {
+  document.querySelectorAll(".dash .k, .dash .bar").forEach((x) => x.classList.toggle("sel", x === el));
+  const r = await fetch("/api/stats/records?key=" + encodeURIComponent(key));
+  const d = await r.json();
+  if (!r.ok) { $("drillTitle").textContent = d.error || "Not found"; $("drillTable").innerHTML = ""; $("drill").hidden = false; return; }
+  drillRows = d.rows; drillName = key.replace(/[^a-z0-9-]+/gi, "_");
+  $("drillTitle").textContent = `${d.title} · ${d.rows.length} records`;
+  const show = d.rows.slice(0, 200);
+  if (!show.length) { $("drillTable").innerHTML = `<tr><td>No records.</td></tr>`; }
+  else {
+    const cols = Object.keys(show[0]);
+    $("drillTable").innerHTML = "<tr>" + cols.map((c) => `<th>${esc(c)}</th>`).join("") + "</tr>" + show.map((row) => "<tr>" + cols.map((c) => {
+      const v = row[c];
+      if (c === "claim_no") return `<td><a href="#" class="ql" data-q="Review claim ${esc(v)}">${esc(v)}</a></td>`;
+      if (c === "batch_no" && d.kind === "batch") return `<td><a href="#" class="ql" data-q="What is the expiry date of batch ${esc(v)}">${esc(v)}</a></td>`;
+      const num = typeof v === "number";
+      const red = (c === "days_open" && v > 30) || (c === "days_to_expiry" && v < 60);
+      return `<td class="${num ? "r" : ""}${red ? " age" : ""}">${esc(num ? v.toLocaleString("en-IN") : v)}</td>`;
+    }).join("") + "</tr>").join("");
+  }
+  $("drillFoot").textContent = `Showing ${show.length} of ${d.rows.length}` +
+    (d.kind === "claim" ? " · click a claim no. to load it into the query box, then press Ask" : " · click a batch no. to load it into the query box, then press Ask");
+  $("drill").hidden = false;
+  $("drill").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+document.addEventListener("click", (e) => {
+  const w = e.target.closest(".dash [data-key]");
+  if (w) { drill(w.dataset.key, w); return; }
+  const q = e.target.closest("a.ql");
+  if (q) { e.preventDefault(); $("q").value = q.dataset.q; $("q").focus(); window.scrollTo({ top: 0, behavior: "smooth" }); }
+});
+document.addEventListener("keydown", (e) => {
+  const w = e.target.closest && e.target.closest(".dash [data-key]");
+  if (w && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); drill(w.dataset.key, w); }
+});
+$("drillClose").addEventListener("click", closeDrill);
+$("drillCsv").addEventListener("click", () => {
+  if (!drillRows.length) return;
+  const cols = Object.keys(drillRows[0]);
+  const cell = (v) => { const s = String(v ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const csv = [cols.join(","), ...drillRows.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = `pfizer_assist_${drillName}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+loadDash();
+
+// Minimize / restore the Batch expiry and Claims widget panels (remembered in this browser)
+function setMin(panel, min, remember = true) {
+  panel.classList.toggle("min", min);
+  const b = panel.querySelector(".wmin");
+  b.textContent = min ? "+" : "–";
+  b.title = min ? "Restore" : "Minimize";
+  b.setAttribute("aria-expanded", String(!min));
+  if (remember) { try { localStorage.setItem("pa-min-" + panel.id, min ? "1" : "0"); } catch (e) { /* private mode */ } }
+}
+document.querySelectorAll(".wpanel").forEach((p) => {
+  let saved = null;
+  try { saved = localStorage.getItem("pa-min-" + p.id); } catch (e) { /* ignore */ }
+  if (saved === "1") setMin(p, true);
+  p.querySelector(".wmin").addEventListener("click", (e) => { e.stopPropagation(); setMin(p, !p.classList.contains("min")); });
+  p.querySelector("h2").addEventListener("dblclick", () => setMin(p, !p.classList.contains("min")));
+});

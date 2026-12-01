@@ -99,3 +99,23 @@ def test_policy_check_stock_fact_lookup_has_no_risk():
     out = policy_check_stock({"stock_query": {"intent": "fact_lookup", "batch_no": "D2500228"}})
     assert out["stock_risk"] == "INFO" and out["stock_risk_value_inr"] is None and out["escalate_to"] is None
     assert "Expiry date" in out["explanation"]
+
+
+def test_investigate_claim_adds_standard_lookups_when_model_skips(monkeypatch):
+    from langchain_core.messages import AIMessage
+    from agent.nodes import common, investigate_claim as ic
+
+    class Silent:
+        def bind_tools(self, _): return self
+        def invoke(self, _): return AIMessage(content="all facts present")
+    monkeypatch.setattr(common, "get_llm", lambda: Silent())
+    lines = [{"stockist_code": "STK0056", "batch_no": "J2420408", "invoice_ref": "INV/E01/2504/035116"},
+             {"stockist_code": "STK0056", "batch_no": "K2410413", "invoice_ref": "INV/E01/2504/034822"}]
+    out = ic.investigate_claim({"messages": [], "claim_lines": lines, "claim_fields": lines[0]})
+    names = [c["name"] for c in out["messages"][0].tool_calls]
+    assert names.count("lookup_batch") == 2 and names.count("find_duplicate_claims") == 2
+    assert names.count("lookup_invoice_lines") == 4 and "auto" in out["trace"][0]
+    # once the evidence exists, no more auto calls
+    ev = [{"tool": c["name"], "args": c["args"]} for c in out["messages"][0].tool_calls]
+    out2 = ic.investigate_claim({"messages": [], "claim_lines": lines, "claim_fields": lines[0], "evidence": ev, "claim_trips": 1})
+    assert not getattr(out2["messages"][0], "tool_calls", None)

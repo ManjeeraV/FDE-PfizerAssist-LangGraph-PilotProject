@@ -43,18 +43,58 @@ def check_window(claim_type: str, claim_date: date, expiry: date | None, invoice
     return _chk("claim_window", GAP, f"Unknown claim type '{claim_type}'", ref)
 
 
-def check_batch(sku_code: str, batch_no: str, expiry_claimed: date | None) -> tuple[dict, dict | None]:
+_MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+def parse_expiry(value) -> date | None:
+    """Claimed expiry as written by a stockist or the model: 2026-08-31, 2026-08, 08/2026, 8-2026, Aug 2026,
+    August 2026, Sep-26, 2026-09-30T00:00:00. Month-only values become the last day of that month."""
+    import calendar
+    import re
+    if isinstance(value, date):
+        return value
+    s = str(value or "").strip().lower()
+    if not s:
+        return None
+    full = D.d(s[:10])
+    if full:
+        return full
+    y = m = None
+    if (x := re.fullmatch(r"(\d{4})[-/.](\d{1,2})", s)):
+        y, m = int(x[1]), int(x[2])
+    elif (x := re.fullmatch(r"(\d{1,2})[-/.\s](\d{4}|\d{2})", s)):
+        m, y = int(x[1]), int(x[2])
+    elif (x := re.fullmatch(r"([a-z]{3})[a-z]*\.?[-\s,']*(\d{4}|\d{2})", s)) and x[1] in _MONTHS:
+        m, y = _MONTHS[x[1]], int(x[2])
+    if not (y and m and 1 <= m <= 12):
+        return None
+    y = y + 2000 if y < 100 else y
+    return date(y, m, calendar.monthrange(y, m)[1])
+
+
+def check_batch(sku_code: str, batch_no: str, expiry_claimed) -> tuple[dict, dict | None]:
+    """Batch exists, and the claimed expiry is compared with the batch-master expiry (month and year)."""
     b = D.batches().get(D.norm(batch_no))
     if not b:
         return _chk("batch_exists", FAIL, f"Batch {batch_no} not in batch master", "batch_master.csv"), None
     # The batch number is authoritative: its SKU comes from batch_master, so product shorthand
     # in the claim ("Amlo 5", "Amox-Clav 625") is not compared with the SKU description.
     real = D.d(b["expiry_date"])
-    if expiry_claimed and real and (expiry_claimed.year, expiry_claimed.month) != (real.year, real.month):
+    raw = "" if expiry_claimed is None else str(expiry_claimed).strip()
+    claimed = parse_expiry(expiry_claimed)
+    ref = "batch_master.csv"
+    if not raw:
+        return _chk("expiry_match", PASS, f"No expiry stated in the claim; batch {batch_no} ({b['sku_code']}) expires "
+                    f"{real} per batch master, used for validation", ref), b
+    if not claimed:
+        return _chk("expiry_match", WARN, f"Claimed expiry '{raw}' could not be read; batch-master expiry {real} "
+                    "is used for validation", ref), b
+    if real and (claimed.year, claimed.month) != (real.year, real.month):
         # the batch is authoritative: validate on the batch-master expiry and warn about the claimed one
-        return _chk("expiry_match", WARN, f"Claimed expiry {expiry_claimed} does not match batch {batch_no} expiry {real}; "
-                    f"the batch-master expiry {real} is used for validation", "batch_master.csv"), b
-    return _chk("sku_batch_expiry_match", PASS, f"Batch {batch_no} = {b['sku_code']}, expiry {real}", "batch_master.csv"), b
+        return _chk("expiry_match", WARN, f"Claimed expiry {claimed:%b %Y} does not match batch {batch_no} expiry "
+                    f"{real}; the batch-master expiry is used for validation", ref), b
+    return _chk("expiry_match", PASS, f"Claimed expiry {claimed:%b %Y} matches batch {batch_no} ({b['sku_code']}) "
+                f"expiry {real} in batch master", ref), b
 
 
 def check_invoice(invoice_ref: str, stockist: str, batch_no: str) -> tuple[dict, date | None]:
@@ -230,7 +270,7 @@ def evaluate_claim(fields: dict) -> dict:
     claim_date = D.d(f["claim_date"])
     qty = int(f["qty_claimed"])
     checks = []
-    c_batch, b = check_batch(f.get("sku_code"), f["batch_no"], D.d(f.get("expiry_date_as_claimed") or ""))
+    c_batch, b = check_batch(f.get("sku_code"), f["batch_no"], f.get("expiry_date_as_claimed"))
     checks.append(c_batch)
     c_inv, inv_date = check_invoice(f.get("invoice_ref"), f["stockist_code"], f["batch_no"])
     checks.append(c_inv)
@@ -646,3 +686,111 @@ def evaluate_stock(intent: str, findings: dict) -> dict:
     if escalate and any(c in ("CF-E01",) for c in {r.get("cnf_code") for r in rows} | {findings.get("cnf_code")}):
         owner = P.OWNERS["east_rdm"] + " / " + owner
     return {"risk": risk, "value_inr": round(value, 2), "reason_codes": codes or ["NO_ISSUES"], "escalate": escalate, "owner": owner}
+
+
+# ---------------------------------------------------------------- dashboard widgets (read-only)
+EXPIRY_BUCKETS = [("expired", "Expired", None, -1), ("0-30", "0–30 days", 0, 30), ("30-60", "30–60 days", 31, 60),
+                  ("60-90", "60–90 days", 61, 90), ("90-365", "90 days – 1 year", 91, 365)]
+
+
+def _bucket(days: int) -> str | None:
+    for key, _, lo, hi in EXPIRY_BUCKETS:
+        if (lo is None and days <= hi) or (lo is not None and lo <= days <= hi):
+            return key
+    return None
+
+
+def _claim_value(c: dict) -> float:
+    return c["claim_value_inr"] if c["claim_value_inr"] is not None else c["qty_claimed"] * _pts(c.get("sku_code", ""))
+
+
+def _pending() -> list[dict]:
+    return [c for c in D.claims() if c["status"] == "Pending"]
+
+
+def _batch_rows() -> list[dict]:
+    """Every batch in batch_master with expiry bucket, shelf life left and stock held at the C&F agents."""
+    as_of = D.as_of()
+    stock = defaultdict(int)
+    for r in D.latest_snapshot():
+        if r["batch_no"]:
+            stock[r["batch_no"]] += r["qty_on_hand_packs"]
+    out = []
+    for b in D.batches().values():
+        exp = D.d(b["expiry_date"])
+        if not exp:
+            continue
+        life = _batch_life(b["batch_no"], exp, as_of)
+        qty = stock.get(b["batch_no"], 0)
+        out.append({"batch_no": b["batch_no"], "sku_code": b["sku_code"],
+                    "product": D.skus().get(b["sku_code"], {}).get("product_description", ""),
+                    "mfg_date": b["mfg_date"], "expiry_date": b["expiry_date"], "days_to_expiry": life["days_to_expiry"],
+                    "rsl_pct": life["rsl_pct"], "stock_at_cnf_packs": qty, "stock_value_inr": round(qty * _pts(b["sku_code"]), 2),
+                    "bucket": _bucket(life["days_to_expiry"])})
+    return out
+
+
+def _claim_row(c: dict) -> dict:
+    return {"claim_no": c["claim_no"], "claim_date": c["claim_date"], "stockist_code": c["stockist_code"],
+            "cnf_code": c["cnf_code"], "sku_code": c["sku_code"], "batch_no": c["batch_no"], "qty_claimed": c["qty_claimed"],
+            "value_inr": round(_claim_value(c), 2), "claim_type": c["claim_type"],
+            "invoice_ref": c.get("original_invoice_ref") or "",
+            "days_open": (D.as_of() - D.d(c["claim_date"])).days if D.d(c["claim_date"]) else None}
+
+
+def dashboard_stats() -> dict:
+    """Headline numbers for the batch-expiry and claims widgets."""
+    rows = _batch_rows()
+    buckets = []
+    for key, label, _, _ in EXPIRY_BUCKETS:
+        sel = [r for r in rows if r["bucket"] == key]
+        held = [r for r in sel if r["stock_at_cnf_packs"] > 0]
+        buckets.append({"key": key, "label": label, "batches": len(sel), "with_stock": len(held),
+                        "stock_value_inr": round(sum(r["stock_value_inr"] for r in held), 2),
+                        "blocked": key in ("0-30", "30-60")})
+    pend = _pending()
+    no_inv = [c for c in pend if not (c.get("original_invoice_ref") or "").strip()]
+    by_cnf = defaultdict(lambda: [0, 0.0])
+    for c in pend:
+        by_cnf[c["cnf_code"]][0] += 1
+        by_cnf[c["cnf_code"]][1] += _claim_value(c)
+    as_of = D.as_of()
+    return {
+        "as_of": as_of.isoformat(), "batch_buckets": buckets,
+        "claims": {
+            "pending": len(pend), "pending_inr": round(sum(map(_claim_value, pend)), 2),
+            "pending_overdue": sum(1 for c in pend if D.d(c["claim_date"]) and (as_of - D.d(c["claim_date"])).days > P.CN_SETTLEMENT_DAYS),
+            "settlement_days": P.CN_SETTLEMENT_DAYS,
+            "no_invoice": len(no_inv), "no_invoice_inr": round(sum(map(_claim_value, no_inv)), 2),
+            "by_cnf": [{"cnf_code": k, "pending": n, "pending_inr": round(v, 2)}
+                       for k, (n, v) in sorted(by_cnf.items(), key=lambda kv: -kv[1][0])],
+        },
+    }
+
+
+def dashboard_records(key: str) -> dict:
+    """Records behind one widget. Keys: batches:<bucket>, pending, pending_value, pending_no_invoice, pending_cnf:<CF-..>."""
+    key = (key or "").strip()
+    if key.startswith("batches:"):
+        b = key.split(":", 1)[1]
+        label = dict((k, l) for k, l, _, _ in EXPIRY_BUCKETS).get(b)
+        if not label:
+            return {"found": False, "error": f"Unknown expiry bucket '{b}'"}
+        # batches still held at a C&F first, then nearest expiry
+        rows = sorted((r for r in _batch_rows() if r["bucket"] == b), key=lambda r: (r["stock_at_cnf_packs"] == 0, r["days_to_expiry"]))
+        return {"found": True, "title": f"Batches · {label}", "kind": "batch", "rows": [{k: v for k, v in r.items() if k != "bucket"} for r in rows]}
+    pend = _pending()
+    if key == "pending":
+        rows, title = sorted(pend, key=lambda c: c["claim_date"]), "Pending claims"
+    elif key == "pending_value":
+        rows, title = sorted(pend, key=lambda c: -_claim_value(c)), "Pending claims by value"
+    elif key == "pending_no_invoice":
+        rows = sorted((c for c in pend if not (c.get("original_invoice_ref") or "").strip()), key=lambda c: c["claim_date"])
+        title = "Pending claims without invoice no."
+    elif key.startswith("pending_cnf:"):
+        cnf = D.norm(key.split(":", 1)[1])
+        rows = sorted((c for c in pend if D.norm(c["cnf_code"]) == cnf), key=lambda c: c["claim_date"])
+        title = f"Pending claims · {cnf} {D.cnf_codes().get(cnf, '')}".strip()
+    else:
+        return {"found": False, "error": f"Unknown widget '{key}'"}
+    return {"found": True, "title": title, "kind": "claim", "rows": [_claim_row(c) for c in rows]}

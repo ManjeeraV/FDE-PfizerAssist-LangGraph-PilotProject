@@ -75,7 +75,7 @@ node. The trip cap is `MAX_TRIPS` (default 4).
 ### Application root
 | File | Description |
 |---|---|
-| `app.py` | FastAPI entrypoint and the Vercel function. `GET /api/health` reports the model, whether a key is set, and the data date (`as_of`); the UI header reads it. `POST /api/ask` runs one question through the graph. Serves `public/` when run locally. |
+| `app.py` | FastAPI entrypoint and the Vercel function. `GET /api/health` reports the model, whether a key is set, and the data date (`as_of`); the UI header reads it. `POST /api/ask` runs one question through the graph. `GET /api/stats` returns the dashboard widget numbers and `GET /api/stats/records?key=…` the records behind one widget (404 for an unknown key); both are read-only and do not use the model. Serves `public/` when run locally. |
 
 ### `agent/`: core
 | File | Description |
@@ -195,9 +195,49 @@ node. The trip cap is `MAX_TRIPS` (default 4).
 
 | File | What it does |
 |---|---|
-| `index.html` | Header bar (PA badge, title, Read-only / data date / model pills), query box, three sample cards (Finance · claims 1–5, Supply chain · stock 6–11, Info · lookup 12–13), and the output panels. Asset links carry a `?v=` version to avoid stale browser caches. |
-| `app.js` | Clicking a sample only loads it into the box; **Ask** runs it. Renders the answer with a small safe Markdown formatter (`md()`), the trace as a timeline (`traceStep()`), and tool evidence as cards (`evidenceCard()`). Fills the header pills from `/api/health`. All text is HTML-escaped. |
-| `style.css` | Dark-blue panel headers for Answer, Next action, Policy checks, Records, Workflow trace and Tool evidence; status badges (APPROVE, REJECT, ESCALATE, PARTIAL, NEED_INFO, INFO…); result colours (PASS, WARN, GAP, FAIL). |
+| `index.html` | Header bar (PA badge, title, Read-only / data date / model pills), query box, then the dashboard widgets (Batch expiry and Claims panels, each with a minimize button, plus a records panel opened by a click), then the tip line and three sample cards (Finance · claims 1–5, Supply chain · stock 6–11, Info · lookup 12–13), then the output panels. Asset links carry a `?v=` version to avoid stale browser caches. |
+| `app.js` | Clicking a sample only loads it into the box; **Ask** runs it. Renders the answer with a small safe Markdown formatter (`md()`), the trace as a timeline (`traceStep()`), and tool evidence as cards (`evidenceCard()`). Fills the header pills from `/api/health`. Loads the widgets from `/api/stats` (`loadDash()`); a click or Enter on a tile or CFA bar calls `/api/stats/records` (`drill()`) and shows the records, with **Download CSV** (built in the browser) and **Close**. **Ask** closes the records panel (`closeDrill()`) so the answer is the focus. The **–/+** button (or a double-click on the header) minimizes or restores each widget panel (`setMin()`); the state is kept in the browser's localStorage. Claim and batch numbers in the records load a query into the box. All text is HTML-escaped. |
+| `style.css` | Dark-blue panel headers for Answer, Next action, Policy checks, Records, Workflow trace and Tool evidence; status badges (APPROVE, REJECT, ESCALATE, PARTIAL, NEED_INFO, INFO…); result colours (PASS, WARN, GAP, FAIL); widget tiles coloured by expiry bucket, CFA bars, selected-tile outline, minimized panels (header only), and the records panel. |
 
 **Out of scope:** model training, retrieval, vector stores and embeddings, fine-tuning, multi-agent frameworks, MCP,
 and writes to any client system.
+
+---
+
+## 7. Dashboard widgets
+
+Read-only headline numbers shown between the query box and the sample cards. Each panel can be minimized to its header (remembered per browser); clicking **Ask** closes any open records panel. They are computed in plain Python from `data/` by
+`rules.dashboard_stats()` and `rules.dashboard_records(key)`; no model call, no write-back. "Today" is `AS_OF`
+(latest snapshot, 2026-09-30).
+
+### Batch expiry (all batches in `batch_master.csv`)
+| Tile | Rule | Sub-line |
+|---|---|---|
+| Expired | days to expiry < 0 | batches still on hand at a C&F |
+| 0–30 days | 0–30 days | "blocked" (under 60 days, CO-POL-014 §7.1) · with stock |
+| 30–60 days | 31–60 days | "blocked" · with stock |
+| 60–90 days | 61–90 days | with stock |
+| 90 days – 1 year | 91–365 days | with stock · value at PTS |
+
+Buckets do not overlap: each batch is counted once. "With stock" = packs on hand at any C&F in the latest snapshot.
+
+### Claims (`expiry_claims.csv`, status = Pending)
+| Widget | Rule |
+|---|---|
+| Pending claims | count of Pending claims; sub-line = open longer than the 30-day settlement target (§5.6) |
+| Pending amount | sum of claim value, or qty × current PTS when the value is blank |
+| Pending without invoice no. | Pending claims with no `original_invoice_ref` (need Area Manager approval, §5.4) |
+| Pending by C&F agent | one bar per CFA: count and amount |
+
+### Records behind each widget (`GET /api/stats/records?key=…`)
+| Key | Records | Order |
+|---|---|---|
+| `batches:expired`, `batches:0-30`, `batches:30-60`, `batches:60-90`, `batches:90-365` | batch, SKU, product, mfg date, expiry, days to expiry, % shelf life left, stock at C&F (packs, INR at PTS) | batches held at a C&F first, then nearest expiry |
+| `pending` | claim no., date, stockist, CFA, SKU, batch, qty, value, type, invoice ref, days open | oldest first |
+| `pending_value` | same | highest value first |
+| `pending_no_invoice` | same | oldest first |
+| `pending_cnf:<CFA>` (e.g. `pending_cnf:CF-E01`) | same, for one CFA | oldest first |
+
+The UI shows the first 200 rows; **Download CSV** exports all of them. `tests/test_rules.py` checks that every widget
+count equals the number of records its click returns.
+

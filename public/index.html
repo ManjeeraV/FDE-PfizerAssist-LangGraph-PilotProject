@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pfizer Assist</title>
-<link rel="stylesheet" href="/style.css?v=15">
+<link rel="stylesheet" href="/style.css?v=20">
 </head>
 <body>
 <header class="top">
@@ -23,6 +23,20 @@
     <textarea id="q" rows="3" placeholder="e.g. Review claim CLM-2609-03036 · Is there excess stock of PFL1201 at CF-E01? · or paste a stockist claim email"></textarea>
     <button id="go">Ask</button>
   </form>
+  <section id="dash" class="dash" hidden>
+    <div class="panel wpanel" id="wBatch"><h2>Batch expiry <span><small id="dashBatchSub"></small><button class="hbtn wmin" aria-expanded="true" title="Minimize">–</button></span></h2>
+      <div id="dashBatches" class="kgrid k5"></div>
+      <p class="dnote">Under 60 days to expiry = blocked from dispatch (CO-POL-014 §7.1). "With stock" = on hand at a C&amp;F in the latest snapshot. Click a tile to see the batches.</p>
+    </div>
+    <div class="panel wpanel" id="wClaims"><h2>Claims <span><small>expiry_claims register</small><button class="hbtn wmin" aria-expanded="true" title="Minimize">–</button></span></h2>
+      <div class="kcols"><div id="dashClaims" class="kgrid k2"></div><div id="dashCnf" class="k sl cnfbox"></div></div>
+    </div>
+    <div id="drill" class="panel drill" hidden>
+      <h2><span id="drillTitle"></span><span><button id="drillCsv" class="hbtn">Download CSV</button><button id="drillClose" class="hbtn">✕ Close</button></span></h2>
+      <div class="ptable scroll"><table id="drillTable"></table></div>
+      <p id="drillFoot" class="dnote"></p>
+    </div>
+  </section>
   <p class="hint howto">Tip: include a claim number (CLM-…), stockist (STK…), batch, invoice (INV/…), CFA (CF-N01 or city) or SKU (PFL…). You can also paste a stockist email or cite one (EML-…). Click a sample to load it, then press Ask:</p>
   <div class="groups">
     <div class="group fin"><div class="gh">Finance · claims <small>Neha Bansal's team</small></div><div class="two">
@@ -58,6 +72,6 @@
     <details class="panel"><summary id="evidenceHead">Tool evidence</summary><div id="evidence" class="ev"></div></details>
   </section>
 </main>
-<script src="/app.js?v=15"></script>
+<script src="/app.js?v=20"></script>
 </body>
 </html>

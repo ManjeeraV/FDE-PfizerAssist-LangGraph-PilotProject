@@ -24,9 +24,9 @@ class GraphState(TypedDict, total=False):
     evidence: Annotated[list, operator.add]      # human-readable tool evidence
     claim_trips: int
     stock_trips: int
-    claim_status: str                            # APPROVE | REJECT | ESCALATE | STATUS
+    claim_status: str                            # APPROVE | REJECT | ESCALATE | STATUS | PARTIAL | NEED_INFO
     claim_reason: str
-    stock_risk: str                              # LOW | MEDIUM | HIGH
+    stock_risk: str                              # LOW | MEDIUM | HIGH | UNKNOWN, or INFO | NOT_FOUND for fact_lookup
     stock_risk_value_inr: float
     reason_codes: list
     findings: dict

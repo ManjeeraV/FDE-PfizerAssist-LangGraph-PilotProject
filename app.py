@@ -27,6 +27,21 @@ def health():
     return {"ok": True, "model": MODEL, "model_key_set": key_configured(), "as_of": as_of().isoformat()}
 
 
+@app.get("/api/stats")
+def stats():
+    """Read-only headline numbers for the dashboard widgets."""
+    from agent.rules import dashboard_stats
+    return dashboard_stats()
+
+
+@app.get("/api/stats/records")
+def stats_records(key: str):
+    """Records behind one widget, e.g. key=pending_no_invoice, batches:0-30, pending_cnf:CF-E01."""
+    from agent.rules import dashboard_records
+    out = dashboard_records(key)
+    return out if out.get("found") else JSONResponse(out, status_code=404)
+
+
 @app.post("/api/ask")
 def ask(body: Ask):
     """Run one question through the Pfizer Assist graph."""

@@ -249,3 +249,40 @@ def test_fact_lookup_sku_only():
     f = stock_facts(None, "PFL1201")
     assert f["found"] and f["sku"]["sku_code"] == "PFL1201" and "batch" not in f
     assert "PFL1201" in describe_stock_facts(f)
+
+
+def test_parse_expiry_formats():
+    from datetime import date
+    from agent.rules import parse_expiry
+    for s in ["2026-08-31", "2026-08", "08/2026", "8-2026", "Aug 2026", "August 2026", "Aug-26", "2026-08-31T00:00:00"]:
+        assert parse_expiry(s) == date(2026, 8, 31), s
+    assert parse_expiry("next year") is None and parse_expiry("") is None
+
+
+def test_claimed_expiry_is_compared_for_email_style_values():
+    from agent import data as D
+    from agent.rules import check_batch
+    real = D.d(D.batches()["J2420408"]["expiry_date"])
+    ok, _ = check_batch(None, "J2420408", f"{real:%b %Y}")
+    assert ok["check"] == "expiry_match" and ok["result"] == "PASS" and "matches" in ok["detail"]
+    bad, _ = check_batch(None, "J2420408", "Jan 2030")
+    assert bad["result"] == "WARN"
+    none, _ = check_batch(None, "J2420408", None)
+    assert none["result"] == "PASS" and "No expiry stated" in none["detail"]
+    unreadable, _ = check_batch(None, "J2420408", "soon")
+    assert unreadable["result"] == "WARN"
+
+
+def test_dashboard_stats_and_records_agree():
+    from agent.rules import dashboard_records, dashboard_stats
+    s = dashboard_stats()
+    c = s["claims"]
+    assert c["pending"] == len(dashboard_records("pending")["rows"])
+    assert c["no_invoice"] == len(dashboard_records("pending_no_invoice")["rows"])
+    assert all(not r["invoice_ref"] for r in dashboard_records("pending_no_invoice")["rows"])
+    assert sum(x["pending"] for x in c["by_cnf"]) == c["pending"]
+    e01 = next(x for x in c["by_cnf"] if x["cnf_code"] == "CF-E01")
+    assert e01["pending"] == len(dashboard_records("pending_cnf:CF-E01")["rows"])
+    for b in s["batch_buckets"]:
+        assert b["batches"] == len(dashboard_records("batches:" + b["key"])["rows"])
+    assert dashboard_records("nonsense")["found"] is False
