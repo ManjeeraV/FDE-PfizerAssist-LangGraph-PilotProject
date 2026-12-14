@@ -4,17 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pfizer Assist</title>
-<link rel="stylesheet" href="/style.css?v=20">
+<link rel="stylesheet" href="/style.css?v=27">
 </head>
 <body>
 <header class="top">
   <div class="top-in">
     <div class="mark" aria-hidden="true">PA</div>
-    <div class="ttl"><h1>Pfizer Assist</h1><div class="sub">Claims validation and batch-expiry / stock triage · General Medicines</div></div>
+    <div class="ttl"><h1>Pfizer Assist</h1><div class="sub">Claims validation <span class="sep">and</span> batch-expiry / stock triage <span class="sep">for</span> <b>General Medicines</b></div></div>
     <div class="pills">
       <span class="pill ro">Read-only pilot</span>
       <span class="pill" id="asof">Data as of 30 Sep 2026</span>
       <span class="pill" id="model"><span class="dot"></span>gpt-4o-mini</span>
+      <span class="pill" id="sessTok" title="Tokens used in this browser tab">Session: 0 tokens</span>
     </div>
   </div>
 </header>
@@ -28,11 +29,11 @@
       <div id="dashBatches" class="kgrid k5"></div>
       <p class="dnote">Under 60 days to expiry = blocked from dispatch (CO-POL-014 §7.1). "With stock" = on hand at a C&amp;F in the latest snapshot. Click a tile to see the batches.</p>
     </div>
-    <div class="panel wpanel" id="wClaims"><h2>Claims <span><small>expiry_claims register</small><button class="hbtn wmin" aria-expanded="true" title="Minimize">–</button></span></h2>
+    <div class="panel wpanel" id="wClaims"><h2>Claims <span><small>claims register</small><button class="hbtn wmin" aria-expanded="true" title="Minimize">–</button></span></h2>
       <div class="kcols"><div id="dashClaims" class="kgrid k2"></div><div id="dashCnf" class="k sl cnfbox"></div></div>
     </div>
-    <div id="drill" class="panel drill" hidden>
-      <h2><span id="drillTitle"></span><span><button id="drillCsv" class="hbtn">Download CSV</button><button id="drillClose" class="hbtn">✕ Close</button></span></h2>
+    <div id="drill" class="panel drill rpanel" hidden>
+      <h2><span id="drillTitle"></span><span><button id="drillCsv" class="hbtn">Download CSV</button><button class="hbtn wmin" aria-expanded="true" title="Minimize">–</button><button id="drillClose" class="hbtn">✕ Close</button></span></h2>
       <div class="ptable scroll"><table id="drillTable"></table></div>
       <p id="drillFoot" class="dnote"></p>
     </div>
@@ -64,14 +65,15 @@
   <section id="out" hidden>
     <div class="verdict"><span id="badge" class="badge"></span><span id="value"></span><span id="owner"></span></div>
     <div id="codes" class="codes"></div>
-    <div class="panel"><h2>Answer</h2><div id="explanation" class="answer pbody"></div></div>
+    <div class="panel"><h2>Answer</h2><div id="explanation" class="answer pbody"></div>
+      <div id="usage" class="usage pbody"></div></div>
     <div class="panel"><h2>Next action</h2><p id="next" class="pbody"></p></div>
-    <div id="checksWrap" class="panel"><h2>Policy checks</h2><div class="ptable"><table id="checks"></table></div></div>
-    <div id="rowsWrap" class="panel"><h2>Records</h2><div class="ptable scroll"><table id="rows"></table></div></div>
+    <div id="checksWrap" class="panel rpanel"><h2>Policy checks <button class="hbtn wmin" aria-expanded="true" title="Minimize">–</button></h2><div class="ptable"><table id="checks"></table></div></div>
+    <div id="rowsWrap" class="panel rpanel"><h2>Records <button class="hbtn wmin" aria-expanded="true" title="Minimize">–</button></h2><div class="ptable scroll"><table id="rows"></table></div></div>
     <details class="panel trace"><summary id="traceHead">Workflow trace</summary><ol id="trace" class="tl"></ol></details>
     <details class="panel"><summary id="evidenceHead">Tool evidence</summary><div id="evidence" class="ev"></div></details>
   </section>
 </main>
-<script src="/app.js?v=20"></script>
+<script src="/app.js?v=27"></script>
 </body>
 </html>

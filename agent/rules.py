@@ -568,23 +568,39 @@ def dispatch_batches(invoice_no: str, sku: str | None = None, cnf: str | None = 
                 if life and (life["days_to_expiry"] < P.MIN_DAYS_TO_EXPIRY_DISPATCH or (life["rsl_pct"] or 0) < P.MIN_RSL_PCT_AT_DISPATCH):
                     invoiced_below_rsl.append(l["batch_no"])
         excluded, left = [], max(0, need - invoiced)
-        eligible = []
+        eligible, available = [], []  # available: every on-hand batch at the CFA, FEFO order, with its allocation
         for r in stock:
             life = _batch_life(r["batch_no"], D.d(r["expiry_date"]), as_of)
+            row = {"cnf_code": lines[0]["cnf_code"], "batch_no": r["batch_no"], "expiry_date": r["expiry_date"],
+                   "on_hand_packs": r["qty_on_hand_packs"], **life}
             if life["days_to_expiry"] < P.MIN_DAYS_TO_EXPIRY_DISPATCH or (life["rsl_pct"] or 0) < P.MIN_RSL_PCT_AT_DISPATCH:
                 excluded.append({"batch_no": r["batch_no"], "expiry_date": r["expiry_date"], **life})
+                available.append({**row, "allocate_packs": 0, "status": "EXCLUDED (<60 days or <60% RSL)"})
                 continue
             eligible.append(r)
-            if left <= 0:
+            take = min(left, r["qty_on_hand_packs"]) if left > 0 else 0
+            available.append({**row, "allocate_packs": take, "status": "ALLOCATE (FEFO)" if take else "ELIGIBLE, not needed"})
+            if not take:
                 continue
-            take = min(left, r["qty_on_hand_packs"])
             picks.append({"batch_no": r["batch_no"], "expiry_date": r["expiry_date"], "qty": take, "source": "stock (FEFO)", **life})
             left -= take
+        # billing CFA cannot fill the order: list eligible stock of the SKU at other CFAs (FEFO) as transfer options
+        other = []
+        if left > 0:
+            for r in sorted((r for r in D.latest_snapshot(sku_code=s) if r["batch_no"] and r["qty_on_hand_packs"] > 0
+                             and D.norm(r["cnf_code"]) != D.norm(lines[0]["cnf_code"])),
+                            key=lambda r: (r["expiry_date"], r["cnf_code"])):
+                life = _batch_life(r["batch_no"], D.d(r["expiry_date"]), as_of)
+                if life["days_to_expiry"] >= P.MIN_DAYS_TO_EXPIRY_DISPATCH and (life["rsl_pct"] or 0) >= P.MIN_RSL_PCT_AT_DISPATCH:
+                    other.append({"cnf_code": r["cnf_code"], "batch_no": r["batch_no"], "expiry_date": r["expiry_date"],
+                                  "on_hand_packs": r["qty_on_hand_packs"], **life, "allocate_packs": 0,
+                                  "status": "AVAILABLE AT OTHER CFA (transfer)"})
         inv_exp = [p["expiry_date"] for p in picks if p["source"] == "invoiced" and p["expiry_date"]]
         earlier = [r["batch_no"] for r in eligible if inv_exp and r["expiry_date"] < min(inv_exp)
                    and r["batch_no"] not in {l["batch_no"] for l in sl}]
         plans.append({"sku_code": s, "required_packs": need, "invoiced_packs": invoiced, "picks": picks,
                       "short_packs": max(0, left), "excluded_batches": excluded,
+                      "available_batches": available, "other_cfa_batches": other,
                       "invoiced_batches": [l["batch_no"] for l in sl], "fefo_earlier_batches": earlier,
                       "invoiced_below_rsl": invoiced_below_rsl})
     return {"found": True, "invoice_no": invoice_no, "cnf_code": lines[0]["cnf_code"], "stockist_code": lines[0]["stockist_code"],

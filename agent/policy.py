@@ -59,3 +59,7 @@ Values at PTS from sku_master (Company Overview 5.1). QBR Q1 FY27: fill rate 90.
 # --- Pilot risk banding (not in a source document; agreed pilot thresholds, change here) ---
 HIGH_RISK_EXPOSURE_INR = 100_000      # >= INR 1 lakh at PTS at risk -> HIGH
 DAYS_PER_MONTH = 30.44
+
+# --- Model token prices for the usage/cost display (USD per 1M tokens, gpt-4o-mini list price; change here) ---
+PRICE_INPUT_PER_M_USD = 0.15
+PRICE_OUTPUT_PER_M_USD = 0.60

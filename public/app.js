@@ -95,6 +95,7 @@ async function ask(question) {
     $("codes").innerHTML = (d.reason_codes || []).map((c) => `<span>${esc(c)}</span>`).join("");
     $("explanation").innerHTML = md(d.query_type === "reject" ? d.answer : (d.explanation || d.answer));
     $("next").textContent = d.next_action || "—";
+    showUsage(d.tokens);
     $("checksWrap").hidden = !table($("checks"), d.checks || []);
     $("rowsWrap").hidden = !table($("rows"), d.rows || []);
     $("trace").innerHTML = (d.trace || []).map(traceStep).join("");
@@ -137,7 +138,7 @@ async function loadDash() {
   try {
     const s = await (await fetch("/api/stats")).json();
     const colors = { expired: "red", "0-30": "or", "30-60": "am", "60-90": "yl", "90-365": "gr" };
-    $("dashBatchSub").textContent = "batch master · as of " + s.as_of;
+    $("dashBatchSub").textContent = "batch master";
     $("dashBatches").innerHTML = s.batch_buckets.map((b) => tile("batches:" + b.key, colors[b.key], b.label, b.batches,
       (b.blocked ? "blocked · " : "") + `${b.with_stock} with stock` + (b.with_stock ? " · " + lakh(b.stock_value_inr) : ""))).join("");
     const c = s.claims;
@@ -176,6 +177,7 @@ async function drill(key, el) {
   $("drillFoot").textContent = `Showing ${show.length} of ${d.rows.length}` +
     (d.kind === "claim" ? " · click a claim no. to load it into the query box, then press Ask" : " · click a batch no. to load it into the query box, then press Ask");
   $("drill").hidden = false;
+  setMin($("drill"), false, false);
   $("drill").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
@@ -212,10 +214,33 @@ function setMin(panel, min, remember = true) {
   b.setAttribute("aria-expanded", String(!min));
   if (remember) { try { localStorage.setItem("pa-min-" + panel.id, min ? "1" : "0"); } catch (e) { /* private mode */ } }
 }
-document.querySelectorAll(".wpanel").forEach((p) => {
+document.querySelectorAll(".wpanel, .rpanel").forEach((p) => {
   let saved = null;
   try { saved = localStorage.getItem("pa-min-" + p.id); } catch (e) { /* ignore */ }
   if (saved === "1") setMin(p, true);
   p.querySelector(".wmin").addEventListener("click", (e) => { e.stopPropagation(); setMin(p, !p.classList.contains("min")); });
   p.querySelector("h2").addEventListener("dblclick", () => setMin(p, !p.classList.contains("min")));
 });
+
+// Token usage: this question (pills under the answer) and a running total for this browser tab (header)
+const num = (n) => (n || 0).toLocaleString("en-IN");
+const usd = (n) => "$" + (n || 0).toFixed(4);
+function sessionTotals() { try { return JSON.parse(sessionStorage.getItem("paTokensUsd")) || { total: 0, cost: 0, q: 0 }; } catch { return { total: 0, cost: 0, q: 0 }; } }
+function renderSession() {
+  const t = sessionTotals();
+  $("sessTok").innerHTML = `Session: ${num(t.total)} tokens · ${t.q} question${t.q === 1 ? "" : "s"} · ≈ ${usd(t.cost)}<a id="tokReset">reset</a>`;
+  $("tokReset").onclick = () => { sessionStorage.removeItem("paTokensUsd"); renderSession(); };
+}
+function showUsage(u) {
+  if (!u) { $("usage").innerHTML = ""; return; }
+  const t = sessionTotals();
+  sessionStorage.setItem("paTokensUsd", JSON.stringify({ total: t.total + u.total, cost: t.cost + (u.cost_usd || 0), q: t.q + 1 }));
+  renderSession();
+  const counts = {};
+  (u.nodes || []).forEach((n) => { counts[n] = (counts[n] || 0) + 1; });
+  const steps = Object.entries(counts).map(([n, c]) => esc(n) + (c > 1 ? ` ×${c}` : "")).join(" · ");
+  $("usage").innerHTML = `<span>This question: <b>${num(u.total)} tokens</b></span><span>Input <b>${num(u.input)}</b></span>` +
+    `<span>Output <b>${num(u.output)}</b></span><span>Model calls <b>${u.calls}</b></span><span>≈ <b>${usd(u.cost_usd)}</b></span>` +
+    (steps ? `<span class="unote">Calls: ${steps} · gpt-4o-mini list price</span>` : `<span class="unote">No model call for this question.</span>`);
+}
+renderSession();

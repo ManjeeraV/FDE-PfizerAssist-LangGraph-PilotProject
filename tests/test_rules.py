@@ -75,6 +75,31 @@ def test_dispatch_plan_excludes_short_rsl_and_is_fefo_sorted():
         assert all(p["days_to_expiry"] >= 60 and p["rsl_pct"] >= 60 for p in line["picks"])
 
 
+def test_dispatch_lists_available_batches_fefo_and_other_cfas_when_short():
+    # INV/N01/2609/083308: PFL1002, no CFA holds stock -> whole order short, nothing to transfer
+    l = R.dispatch_batches("INV/N01/2609/083308")["lines"][0]
+    assert l["available_batches"] == [] and l["other_cfa_batches"] == [] and l["short_packs"] == 475
+    # INV/N02/2609/083986: PFL1004, CF-N02 empty; eligible stock elsewhere listed in FEFO order
+    l = R.dispatch_batches("INV/N02/2609/083986")["lines"][0]
+    exps = [b["expiry_date"] for b in l["other_cfa_batches"]]
+    assert exps and exps == sorted(exps) and "CF-N02" not in {b["cnf_code"] for b in l["other_cfa_batches"]}
+    assert all(b["rsl_pct"] >= 60 and b["days_to_expiry"] >= 60 for b in l["other_cfa_batches"])
+
+
+def test_extract_stock_takes_invoice_from_question_not_model(monkeypatch):
+    from agent.nodes import common, extract_stock_risk as X
+    from agent.state import StockQuery
+
+    class Fake:  # model returns a wrong invoice number
+        def with_structured_output(self, _):
+            return self
+        def invoke(self, _):
+            return StockQuery(intent="dispatch_batches", invoice_no="INV/N02/2609/083986")
+    monkeypatch.setattr(common, "get_llm", lambda: Fake())
+    out = X.extract_stock_risk({"question": "Batches for dispatch for invoice INV/N01/2609/083308"})
+    assert out["stock_query"]["invoice_no"] == "INV/N01/2609/083308"
+
+
 def test_fefo_breaches_concentrated_at_kolkata():
     assert {v["cnf_code"] for v in R.fefo_violations()} == {"CF-E01"}
 
@@ -286,3 +311,9 @@ def test_dashboard_stats_and_records_agree():
     for b in s["batch_buckets"]:
         assert b["batches"] == len(dashboard_records("batches:" + b["key"])["rows"])
     assert dashboard_records("nonsense")["found"] is False
+
+
+def test_token_cost_uses_policy_prices():
+    from agent.usage import cost_usd
+    assert cost_usd(1_000_000, 0) == 0.15 and cost_usd(0, 1_000_000) == 0.60
+    assert cost_usd(1840, 210) == round((1840 * 0.15 + 210 * 0.60) / 1e6, 6)

@@ -2,6 +2,8 @@
 from langchain_core.messages import ToolMessage
 from langgraph.graph import END, START, StateGraph
 
+from agent.usage import UsageTracker
+
 from agent.nodes.claim_tools_node import claim_tools
 from agent.nodes.clm_investigate_router import clm_investigate_router
 from agent.nodes.escalate_claim import escalate_claim
@@ -64,15 +66,28 @@ def _rows(findings: dict) -> list:
     if "rows" in findings:
         return findings["rows"][:200]
     if "lines" in findings:
-        return [{"sku_code": l["sku_code"], "required_packs": l["required_packs"], "short_packs": l["short_packs"], **p}
-                for l in findings["lines"] for p in (l["picks"] or [{}])]
+        out = []  # one row per batch, FEFO order: invoiced batches, then CFA stock, then other CFAs
+        for l in findings["lines"]:
+            head = {"sku_code": l["sku_code"], "required_packs": l["required_packs"], "short_packs": l["short_packs"]}
+            inv = [{"cnf_code": findings.get("cnf_code"), "batch_no": p["batch_no"], "expiry_date": p["expiry_date"],
+                    "days_to_expiry": p.get("days_to_expiry"), "rsl_pct": p.get("rsl_pct"),
+                    "allocate_packs": p["qty"], "status": "INVOICED"} for p in l["picks"] if p["source"] == "invoiced"]
+            batches = inv + l.get("available_batches", []) + l.get("other_cfa_batches", [])
+            if not inv and not l.get("available_batches"):
+                batches = [{"cnf_code": findings.get("cnf_code"), "status": "NO STOCK of this SKU at the billing CFA"}] + batches
+            out += [{**head, **b} for b in batches]
+        # same columns on every row (the UI takes its columns from the first row), expiry next to batch
+        cols = ["sku_code", "required_packs", "short_packs", "cnf_code", "batch_no", "expiry_date", "days_to_expiry",
+                "rsl_pct", "on_hand_packs", "allocate_packs", "status"]
+        return [{c: r.get(c, "") for c in cols} for r in out]
     if "excess_packs" in findings:  # allocation check: one summary row
         return [{k: v for k, v in findings.items() if k not in ("found", "derived")}]
     return []
 
 
 def run_question(question: str) -> dict:
-    s = graph.invoke({"question": question}, {"recursion_limit": 40})
+    usage = UsageTracker()
+    s = graph.invoke({"question": question}, {"recursion_limit": 40, "callbacks": [usage]})
     f = s.get("findings") or {}
     return {
         "answer": s.get("answer", ""),
@@ -89,4 +104,5 @@ def run_question(question: str) -> dict:
         "evidence": s.get("evidence", []),
         "trace": s.get("trace", []),
         "model_calls": (s.get("claim_trips", 0) or 0) + (s.get("stock_trips", 0) or 0),
+        "tokens": usage.summary(),
     }
